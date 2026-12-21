@@ -294,3 +294,144 @@ def snapshot(objects=None, now=None, note=""):
                                    "index": result["index"], "volume": result["metrics"]["total"],
                                    **{g: round(100 * t, 1) for g, t in result["tox"].items()}})
     return result
+
+
+# ---------------- Жизненный цикл: архив, безопасное удаление, заявки ----------------
+def archive(obj, user):
+    """Перевод в архив: файл сжимается, шифруется, сохраняется в архив и удаляется из источника."""
+    path = source_dir() / obj.path
+    data, _ = read_keep_atime(path)
+    (INSTANCE / "archive").mkdir(exist_ok=True)
+    (INSTANCE / "archive" / f"{obj.id}.bin").write_bytes(fernet.encrypt(zlib.compress(data)))
+    path.unlink()
+    obj.status = "archived"
+    log(user, "Перевод в архив", obj.path, obj.id, {"статус": ["active", "archived"]})
+
+
+def secure_delete(obj, user):
+    """Безопасное удаление: содержимое перезаписывается случайными байтами, затем файл удаляется."""
+    path = source_dir() / obj.path if obj.status == "active" else INSTANCE / "archive" / f"{obj.id}.bin"
+    if path.exists():
+        path.write_bytes(os.urandom(path.stat().st_size))
+        path.unlink()
+    log(user, "Безопасное удаление", obj.path, obj.id, {"статус": [obj.status, "deleted"]})
+    obj.status = "deleted"
+
+
+def execute(req, user):
+    """Исполнение подтверждённой заявки администратором."""
+    obj = req.obj
+    if req.status != "approved":
+        raise ValueError(f"Заявка №{req.id} ещё не подтверждена дата-стюардом.")
+    if obj.status not in ("active", "archived") or (req.action == "archive" and obj.status != "active"):
+        raise ValueError(f"Объект «{obj.name}» уже обработан (статус: {obj.status}).")
+    if req.reason.startswith("Точная копия") and not DataObject.query.filter(
+            DataObject.sha256 == obj.sha256, DataObject.id != obj.id, DataObject.status == "active").first():
+        raise ValueError(f"Других копий «{obj.name}» не осталось — удаление отменено, чтобы не потерять данные.")
+    if obj.path is None:                              # запись без файла: меняется только статус
+        log(user, "Исполнение заявки", obj.name, obj.id, {"статус": [obj.status, req.action]})
+        obj.status = "archived" if req.action == "archive" else "deleted"
+    elif req.action == "archive":
+        archive(obj, user)
+    else:
+        secure_delete(obj, user)
+    req.status, req.done_by_id = "done", user.id
+
+
+def apply_rules(user):
+    """Правила хранения: истёк срок → перевод в архив автоматически или заявка на удаление (нужно подтверждение)."""
+    now, archived, requested, errors = datetime.now(), 0, 0, 0
+    for o in DataObject.query.filter_by(status="active").all():
+        if not (o.path and o.category and o.modified and (now - o.modified).days > o.category.retention_days):
+            continue
+        if o.category.action == "archive":
+            try:
+                archive(o, user)
+                archived += 1
+            except OSError:                           # файл недоступен — объект пропускается
+                errors += 1
+        elif not Request.query.filter(Request.object_id == o.id, Request.status.in_(["pending", "approved"])).first():
+            db.session.add(Request(object_id=o.id, action="delete", created_by_id=getattr(user, "id", None),
+                                   reason=f"Истёк срок хранения ({o.category.retention_days} дн.)"))
+            requested += 1
+    db.session.commit()
+    log(user, "Применение правил хранения", f"в архив: {archived}, заявок на удаление: {requested}, ошибок: {errors}")
+    snapshot(note="правила хранения")
+    return archived, requested, errors
+
+
+# ---------------- Резервное копирование и восстановление ----------------
+def manifest(backup):
+    return json.loads((INSTANCE / "backups" / str(backup.id) / "manifest.json").read_text("utf-8"))
+
+
+def create_backup(kind, user):
+    """Полная копия — все файлы; инкрементальная — только новые и изменённые. Одинаковое содержимое хранится один раз."""
+    previous = Backup.query.order_by(Backup.id).all()
+    if kind == "incremental" and not previous:
+        raise ValueError("Инкрементальная копия строится на основе полной: сначала создайте полную копию.")
+    stored_in = {e["sha256"]: e["in"] for b in previous for e in manifest(b)} if kind == "incremental" else {}
+    backup = Backup(kind=kind)
+    db.session.add(backup)
+    db.session.flush()
+    folder = INSTANCE / "backups" / str(backup.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for o in DataObject.query.filter(DataObject.status == "active", DataObject.path.isnot(None)):
+        path = source_dir() / o.path
+        if not path.exists():
+            continue
+        data, _ = read_keep_atime(path)
+        sha = hashlib.sha256(data).hexdigest()
+        if sha not in stored_in:                     # содержимого ещё нет в копиях — пишем сжатым и зашифрованным
+            blob = fernet.encrypt(zlib.compress(data))
+            (folder / sha).write_bytes(blob)
+            backup.stored += len(blob)
+            stored_in[sha] = backup.id
+        entries.append({"path": o.path, "sha256": sha, "size": len(data), "in": stored_in[sha]})
+    (folder / "manifest.json").write_text(json.dumps(entries, ensure_ascii=False), "utf-8")
+    backup.files, backup.size = len(entries), sum(e["size"] for e in entries)
+    db.session.commit()
+    log(user, "Резервное копирование", f"копия №{backup.id} ({kind}): файлов {backup.files}, записано {backup.stored} Б")
+    return backup
+
+
+def read_block(entry):
+    data = zlib.decompress(fernet.decrypt((INSTANCE / "backups" / str(entry["in"]) / entry["sha256"]).read_bytes()))
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise ValueError("контрольная сумма не совпала")
+    return data
+
+
+def verify_backup(backup, user):
+    """Проверка целостности: каждый блок расшифровывается, его SHA-256 сравнивается с манифестом."""
+    bad = []
+    for entry in manifest(backup):
+        try:
+            read_block(entry)
+        except Exception:
+            bad.append(entry["path"])
+    backup.verified = not bad
+    db.session.commit()
+    log(user, "Проверка резервной копии", f"копия №{backup.id}: " + (f"повреждено файлов {len(bad)}" if bad else "ошибок нет"))
+    return bad
+
+
+def restore_backup(backup, user):
+    """Восстановление файлов, которых нет в источнике (существующие файлы не перезаписываются)."""
+    restored, bad = 0, 0
+    for entry in manifest(backup):
+        target = source_dir() / entry["path"]
+        if target.exists() or ".." in entry["path"].split("/"):
+            continue
+        try:
+            data = read_block(entry)
+        except Exception:                             # повреждённый блок не восстанавливается
+            bad += 1
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        restored += 1
+    log(user, "Восстановление из копии", f"копия №{backup.id}: восстановлено файлов {restored}, повреждено {bad}")
+    scan(user)
+    return restored, bad
