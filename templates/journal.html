@@ -22,7 +22,7 @@
     <tr><td style="white-space:nowrap">{{ e.time }}</td><td>{{ e.user }}<br><span class="muted">{{ e.role }}</span></td>
       <td>{{ e.action }}</td>
       <td class="wrap">{% if e.obj_id %}<a href="{{ url_for('object_page', oid=e.obj_id) }}">{{ e.details }}</a>{% else %}{{ e.details }}{% endif %}</td>
-      <td>{% for k, v in e.changes.items() %}<div>{{ k }}: «{{ v[0] }}» → «{{ v[1] }}»</div>{% endfor %}</td></tr>
+      <td>{% for k, v in e.changes.items() %}<div>{{ LABELS.get(k, k) }}: «{{ LABELS.get(v[0], v[0]) }}» → «{{ LABELS.get(v[1], v[1]) }}»</div>{% endfor %}</td></tr>
     {% else %}<tr><td colspan="5" class="muted">Записей по заданным условиям нет.</td></tr>{% endfor %}
   </table>
 </div>

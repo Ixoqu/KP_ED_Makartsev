@@ -110,7 +110,7 @@
     <tr><th>Время</th><th>Пользователь</th><th>Действие</th><th>Изменения</th></tr>
     {% for e in history %}
     <tr><td>{{ e.time }}</td><td>{{ e.user }}</td><td>{{ e.action }}</td>
-        <td>{% for k, v in e.changes.items() %}<div>{{ k }}: «{{ v[0] }}» → «{{ v[1] }}»</div>{% endfor %}</td></tr>
+        <td>{% for k, v in e.changes.items() %}<div>{{ LABELS.get(k, k) }}: «{{ LABELS.get(v[0], v[0]) }}» → «{{ LABELS.get(v[1], v[1]) }}»</div>{% endfor %}</td></tr>
     {% else %}<tr><td colspan="4" class="muted">Изменений не было.</td></tr>{% endfor %}
   </table>
 </div>

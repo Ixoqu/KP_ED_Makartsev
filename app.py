@@ -116,7 +116,12 @@ def date(d):
 
 LABELS = {"active": "активен", "archived": "в архиве", "deleted": "удалён", "missing": "нет в источнике",
           "pending": "ждёт подтверждения", "approved": "подтверждена", "rejected": "отклонена", "done": "исполнена",
-          "archive": "архивирование", "delete": "удаление", "full": "полная", "incremental": "инкрементальная"}
+          "archive": "архивирование", "delete": "удаление", "full": "полная", "incremental": "инкрементальная",
+          # названия полей и значений в журнале изменений
+          "name": "название", "ext": "тип", "size": "объём", "project": "проект", "department": "подразделение",
+          "category_id": "номер категории", "owner_id": "номер владельца", "description": "описание", "pattern": "шаблон пути",
+          "retention_days": "срок хранения, дней", "action": "действие", "is_copy": "резервные копии",
+          "True": "да", "False": "нет", "None": "не указано"}
 app.jinja_env.globals.update(can=can, dark_days=logic.dark_days, ROLES=ROLES, LABELS=LABELS, SECTIONS=logic.SECTIONS, GROUPS=logic.GROUPS,
                              WEIGHTS=logic.WEIGHTS)
 
@@ -621,8 +626,8 @@ def user_error(e):
     if request.endpoint == "dashboard":                # ошибка на самой главной странице: перенаправлять некуда
         return render_template("error.html", code=400, title="Ошибка в данных", text=str(e)), 400
     flash(str(e), "error")
-    back = request.referrer if request.referrer and request.referrer != request.url else url_for("dashboard")
-    return redirect(back)
+    same_page = request.method == "GET" and request.referrer == request.url    # иначе возможен бесконечный круг
+    return redirect(request.referrer if request.referrer and not same_page else url_for("dashboard"))
 
 
 @app.errorhandler(CSRFError)
