@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Пользователи{% endblock %}
+{% block content %}
+<h1>Пользователи и роли</h1>
+
+<div class="grid">
+  <div class="card">
+    <h2>Пользователи: {{ users|length }}</h2>
+    <table>
+      <tr><th>Имя</th><th>Роль</th><th></th></tr>
+      {% for u in users %}
+      <tr><td>{{ u.username }}</td>
+        {% if u.id == current_user.id %}
+        <td>{{ ROLES[u.role] }} <span class="muted">(это вы)</span></td><td></td>
+        {% else %}
+        <td style="white-space:nowrap"><form class="inline" method="post" action="{{ url_for('user_action', uid=u.id, op='role') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <select name="role">{% for code, name in ROLES.items() %}<option value="{{ code }}" {{ 'selected' if u.role == code }}>{{ name }}</option>{% endfor %}</select>
+          <button class="light">Изменить роль</button></form></td>
+        <td><form class="inline" method="post" action="{{ url_for('user_action', uid=u.id, op='delete') }}"
+                  onsubmit="return confirm('Удалить пользователя {{ u.username }}?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="danger">Удалить</button></form></td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  <div class="card">
+    <h2>Новый пользователь</h2>
+    <form method="post" style="display:grid; gap:8px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Имя пользователя (латиница) <input name="username" required></label>
+      <label>Пароль (не меньше 8 символов) <input name="password" type="password" required></label>
+      <label>Роль <select name="role">{% for code, name in ROLES.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select></label>
+      <button>Создать</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

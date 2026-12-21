@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Жизненный цикл{% endblock %}
+{% block content %}
+<h1>Жизненный цикл данных</h1>
+
+<div class="card">
+  <h2>Правила хранения и классификации</h2>
+  <p class="muted">Файл относится к первой категории, шаблону пути которой он соответствует (* — любые символы).
+    Когда срок хранения истёк, данные категорий с действием «архивирование» переводятся в архив автоматически
+    (раз в сутки или по кнопке). Для удаления создаётся заявка: её подтверждает дата-стюард, исполняет администратор.</p>
+  <table>
+    <tr><th>Категория</th><th>Шаблон пути</th><th class="n">Срок хранения, дней</th><th>По истечении срока</th><th>Резервные копии</th><th></th></tr>
+    {% for c in categories + ([None] if can('rules') else []) %}{% set fid = 'cat' ~ (c.id if c else 'new') %}
+    <tr>
+      {% if can('rules') %}
+      <td><input form="{{ fid }}" name="name" value="{{ c.name if c }}" placeholder="новая категория" required></td>
+      <td><input form="{{ fid }}" name="pattern" value="{{ c.pattern if c }}" placeholder="*/папка/*" required></td>
+      <td class="n"><input form="{{ fid }}" name="retention_days" value="{{ c.retention_days if c }}" size="6"></td>
+      <td><select form="{{ fid }}" name="action">{% for a in ['archive', 'delete'] %}
+        <option value="{{ a }}" {{ 'selected' if c and c.action == a }}>{{ LABELS[a] }}</option>{% endfor %}</select></td>
+      <td><input form="{{ fid }}" type="checkbox" name="is_copy" value="1" {{ 'checked' if c and c.is_copy }}></td>
+      <td><form id="{{ fid }}" method="post" action="{{ url_for('save_category') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ c.id if c }}">
+        <button class="{{ 'light' if c }}">{{ "Сохранить" if c else "Добавить" }}</button></form></td>
+      {% else %}
+      <td>{{ c.name }}</td><td>{{ c.pattern }}</td><td class="n">{{ c.retention_days }}</td><td>{{ LABELS[c.action] }}</td>
+      <td>{{ "да" if c.is_copy else "" }}</td><td></td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </table>
+  <br>
+  {% if can('rules') or can('execute') %}
+  <form class="inline" method="post" action="{{ url_for('apply_rules') }}"
+        onsubmit="return confirm('Перевести в архив все данные с истёкшим сроком и создать заявки на удаление?')">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Применить правила хранения сейчас</button></form>
+  {% endif %}
+  {% if can('rules') %}
+  <form class="inline" method="post" action="{{ url_for('classify') }}"
+        onsubmit="return confirm('Заново определить категорию, проект и подразделение всех файлов? Ручные правки этих полей будут заменены.')">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="light">Применить правила классификации</button></form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Заявки на архивирование и удаление</h2>
+  <table>
+    <tr><th>№</th><th>Объект</th><th>Действие</th><th>Причина</th><th>Статус</th><th>Создана</th><th>Подтвердил</th><th>Исполнил</th><th></th></tr>
+    {% for q in requests %}
+    <tr><td>{{ q.id }}</td><td><a href="{{ url_for('object_page', oid=q.object_id) }}">{{ q.obj.path or q.obj.name }}</a></td>
+      <td>{{ LABELS[q.action] }}</td><td>{{ q.reason }}</td><td>{{ LABELS[q.status] }}</td>
+      <td>{{ q.created|date }}<br><span class="muted">{{ q.created_by.username if q.created_by else "система" }}</span></td>
+      <td>{{ q.approved_by.username if q.approved_by else "" }}</td><td>{{ q.done_by.username if q.done_by else "" }}</td>
+      <td style="white-space:nowrap">
+        {% if q.status == 'pending' and can('approve') %}
+        {% for op, text, style in [('approve', 'Подтвердить', ''), ('reject', 'Отклонить', 'light')] %}
+        <form class="inline" method="post" action="{{ url_for('request_action', rid=q.id, op=op) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="{{ style }}">{{ text }}</button></form>
+        {% endfor %}{% endif %}
+        {% if q.status == 'approved' and can('execute') %}
+        <form class="inline" method="post" action="{{ url_for('request_action', rid=q.id, op='execute') }}"
+              onsubmit="return confirm('Исполнить заявку №{{ q.id }} ({{ LABELS[q.action] }})?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="{{ 'danger' if q.action == 'delete' }}">Исполнить</button></form>
+        {% endif %}
+      </td></tr>
+    {% else %}<tr><td colspan="9" class="muted">Заявок нет.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

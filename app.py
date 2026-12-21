@@ -7,6 +7,8 @@ import io
 import math
 import re
 import secrets
+import threading
+import time
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -391,6 +393,159 @@ def quality_check():
     return redirect(url_for("analysis") + "#quality")
 
 
+# ---------------- Жизненный цикл: правила хранения и классификации, заявки ----------------
+@app.route("/lifecycle")
+def lifecycle():
+    requests = Request.query.order_by(Request.id.desc())
+    if current_user.role == "owner":
+        requests = requests.join(DataObject).filter(DataObject.owner_id == current_user.id)
+    return render_template("lifecycle.html", categories=Category.query.all(), requests=requests.all())
+
+
+@app.post("/categories")
+def save_category():
+    need("rules")
+    form = request.form
+    cat = db.get_or_404(Category, int(form["id"])) if form.get("id", "").isdigit() else Category()
+    fields = ["name", "pattern", "retention_days", "action", "is_copy"]
+    before = {f: getattr(cat, f) for f in fields}
+    cat.name, cat.pattern = form.get("name", "").strip(), form.get("pattern", "").strip()
+    cat.retention_days = number("retention_days", "Срок хранения, дней", low=1)
+    cat.action, cat.is_copy = form.get("action"), bool(form.get("is_copy"))
+    if not cat.name or not cat.pattern or cat.action not in ("archive", "delete"):
+        raise ValueError("Заполните название, шаблон пути и действие по истечении срока.")
+    if cat.id is None:
+        db.session.add(cat)
+    db.session.commit()
+    log(current_user, "Правило хранения и классификации", cat.name, None,
+        {f: [str(before[f]), str(getattr(cat, f))] for f in fields if before[f] != getattr(cat, f)})
+    flash(f"Правило «{cat.name}» сохранено.", "ok")
+    return redirect(url_for("lifecycle"))
+
+
+@app.post("/classify")
+def classify():
+    need("rules")
+    flash(f"Правила классификации применены к {logic.reclassify(current_user)} объектам.", "ok")
+    return redirect(url_for("lifecycle"))
+
+
+@app.post("/rules/apply")
+def apply_rules():
+    if not (can("rules") or can("execute")):
+        abort(403)
+    archived, requested, errors = logic.apply_rules(current_user)
+    flash(f"Правила хранения применены: в архив переведено {archived}, создано заявок на удаление {requested}"
+          + (f", не удалось обработать {errors}." if errors else "."), "ok")
+    return redirect(url_for("lifecycle"))
+
+
+@app.post("/requests/<int:rid>/<op>")
+def request_action(rid, op):
+    req = db.get_or_404(Request, rid)
+    if op in ("approve", "reject"):
+        need("approve")
+        if req.status != "pending":
+            raise ValueError(f"Заявка №{rid} уже рассмотрена.")
+        req.status, req.approved_by_id = ("approved" if op == "approve" else "rejected"), current_user.id
+        log(current_user, "Заявка подтверждена" if op == "approve" else "Заявка отклонена", f"№{rid}: {req.obj.path or req.obj.name}", req.object_id)
+    elif op == "execute":
+        need("execute")
+        logic.execute(req, current_user)
+    else:
+        abort(404)
+    db.session.commit()
+    flash(f"Заявка №{rid}: выполнено.", "ok")
+    return redirect(url_for("lifecycle"))
+
+
+# ---------------- Резервное копирование и восстановление ----------------
+@app.route("/backups")
+def backups():
+    need("backup")
+    return render_template("backups.html", backups=Backup.query.order_by(Backup.id.desc()).all())
+
+
+@app.post("/backups/new")
+def backup_new():
+    need("backup")
+    b = logic.create_backup("incremental" if request.form.get("kind") == "incremental" else "full", current_user)
+    flash(f"Резервная копия №{b.id} создана: файлов {b.files}, записано {size(b.stored)}.", "ok")
+    return redirect(url_for("backups"))
+
+
+@app.post("/backups/<int:bid>/<op>")
+def backup_action(bid, op):
+    need("backup")
+    b = db.get_or_404(Backup, bid)
+    if op == "verify":
+        bad = logic.verify_backup(b, current_user)
+        flash("Копия цела: контрольные суммы всех файлов совпали." if not bad else
+              f"Повреждено файлов: {len(bad)} ({', '.join(bad[:3])}…). Используйте другую копию.", "ok" if not bad else "error")
+    elif op == "restore":
+        restored, bad = logic.restore_backup(b, current_user)
+        flash(f"Восстановлено файлов: {restored}" + (f", повреждено и пропущено: {bad}." if bad else ". Проверьте их в разделе «Объекты»."),
+              "ok" if not bad else "error")
+    else:
+        abort(404)
+    return redirect(url_for("backups"))
+
+
+# ---------------- Стоимость и энергопотребление ----------------
+@app.route("/costs", methods=["GET", "POST"])
+def costs():
+    if request.method == "POST":
+        need("costs")
+        values = {"price": number("price", "Цена хранения", float), "power": number("power", "Мощность", float),
+                  "pue": number("pue", "PUE", float, low=1)}
+        for key, value in values.items():
+            db.session.merge(Setting(key=key, value=str(value)))
+        db.session.commit()
+        log(current_user, "Удельные показатели стоимости", ", ".join(f"{k}={v}" for k, v in values.items()))
+        flash("Удельные показатели сохранены.", "ok")
+        return redirect(url_for("costs"))
+    r = logic.analyze(visible().all())
+    rates = {k: logic.setting(k, d) for k, d in (("price", 2.376), ("power", 0.5), ("pue", 1.56))}
+    return render_template("costs.html", r=r, parts=logic.cost_parts(r), total=logic.costs(r["metrics"]["total"]), rates=rates)
+
+
+# ---------------- Пользователи (только администратор) ----------------
+@app.route("/users", methods=["GET", "POST"])
+def users():
+    need("users")
+    if request.method == "POST":
+        role = request.form.get("role")
+        if role not in ROLES:
+            raise ValueError("Выберите роль из списка.")
+        user = new_user(request.form.get("username", "").strip(), request.form.get("password", ""), role)
+        log(current_user, "Создание пользователя", f"{user.username}: {ROLES[role]}")
+        flash(f"Пользователь {user.username} создан.", "ok")
+        return redirect(url_for("users"))
+    return render_template("users.html", users=User.query.order_by(User.id).all())
+
+
+@app.post("/users/<int:uid>/<op>")
+def user_action(uid, op):
+    need("users")
+    user = db.get_or_404(User, uid)
+    if user.id == current_user.id:
+        raise ValueError("Нельзя изменить роль или удалить собственную учётную запись.")
+    if op == "role" and request.form.get("role") in ROLES:
+        log(current_user, "Изменение роли", user.username, None, {"роль": [ROLES[user.role], ROLES[request.form["role"]]]})
+        user.role = request.form["role"]
+    elif op == "delete":
+        DataObject.query.filter_by(owner_id=uid).update({"owner_id": None})
+        for column in (Request.created_by_id, Request.approved_by_id, Request.done_by_id):
+            Request.query.filter(column == uid).update({column: None})
+        db.session.delete(user)
+        log(current_user, "Удаление пользователя", user.username)
+    else:
+        abort(404)
+    db.session.commit()
+    flash("Сохранено.", "ok")
+    return redirect(url_for("users"))
+
+
 # ---------------- Журнал и «Об авторе» ----------------
 @app.route("/journal")
 def journal():
@@ -443,11 +598,23 @@ def crash(e):
                            text=f"{type(e).__name__}: {e}. Повторите действие; если ошибка повторяется — перезапустите приложение."), 500
 
 
+def daily_rules():
+    """Раз в сутки правила хранения применяются автоматически (архив — сразу, удаление — через заявки)."""
+    while True:
+        time.sleep(24 * 3600)
+        with app.app_context():
+            try:
+                logic.apply_rules(None)
+            except Exception as e:
+                app.logger.error("Автоматическое применение правил: %s", e)
+
+
 if __name__ == "__main__":
     with app.app_context():
         db.create_all()
         if not User.query.first():
             import demo
             print(f"Первый запуск: созданы демо-данные (файлов {demo.seed()}).")
+    threading.Thread(target=daily_rules, daemon=True).start()
     print("DedupSystem: откройте в браузере http://127.0.0.1:5000  (остановка — Ctrl+C)")
     app.run(host="127.0.0.1", port=5000, threaded=False)

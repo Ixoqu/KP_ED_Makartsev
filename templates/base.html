@@ -15,6 +15,10 @@
     <a href="{{ url_for('dashboard') }}">Дашборд</a>
     <a href="{{ url_for('objects') }}">Объекты</a>
     <a href="{{ url_for('analysis') }}">Анализ</a>
+    <a href="{{ url_for('lifecycle') }}">Жизненный цикл</a>
+    <a href="{{ url_for('costs') }}">Стоимость</a>
+    {% if can('backup') %}<a href="{{ url_for('backups') }}">Резервные копии</a>{% endif %}
+    {% if can('users') %}<a href="{{ url_for('users') }}">Пользователи</a>{% endif %}
     {% if can('journal') %}<a href="{{ url_for('journal') }}">Журнал</a>{% endif %}
     <a href="{{ url_for('about') }}">Об авторе</a>
   </nav>

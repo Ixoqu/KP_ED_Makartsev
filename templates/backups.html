@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Резервные копии{% endblock %}
+{% block content %}
+<h1>Резервное копирование и восстановление</h1>
+
+<div class="card">
+  <h2>Создать резервную копию</h2>
+  {% for kind, text in [('full', 'Создать полную копию'), ('incremental', 'Создать инкрементальную копию')] %}
+  <form class="inline" method="post" action="{{ url_for('backup_new') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="kind" value="{{ kind }}">
+    <button class="{{ 'light' if kind == 'incremental' }}">{{ text }}</button></form>
+  {% endfor %}
+  <p class="muted">Полная копия содержит все файлы источника, инкрементальная — только новые и изменённые с прошлой копии.
+    Одинаковое содержимое записывается один раз (дедупликация), каждый файл сжимается и шифруется.
+    Проверка целостности сравнивает SHA-256 каждого файла с манифестом копии. Восстановление возвращает в источник
+    файлы, которых там нет (например, удалённые), существующие файлы не перезаписываются.</p>
+</div>
+
+<div class="card">
+  <h2>Копии</h2>
+  <table>
+    <tr><th>№</th><th>Вид</th><th>Создана</th><th class="n">Файлов</th><th class="n">Объём данных</th><th class="n">Записано на диск</th>
+        <th>Целостность</th><th></th></tr>
+    {% for b in backups %}
+    <tr><td>{{ b.id }}</td><td>{{ LABELS[b.kind] }}</td><td>{{ b.created.strftime('%d.%m.%Y %H:%M') }}</td>
+      <td class="n">{{ b.files }}</td><td class="n">{{ b.size|size }}</td><td class="n">{{ b.stored|size }}</td>
+      <td>{% if b.verified is none %}<span class="tag">не проверялась</span>{% elif b.verified %}<span class="tag green">цела</span>
+          {% else %}<span class="tag red">повреждена</span>{% endif %}</td>
+      <td style="white-space:nowrap">
+        <form class="inline" method="post" action="{{ url_for('backup_action', bid=b.id, op='verify') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="light">Проверить</button></form>
+        <form class="inline" method="post" action="{{ url_for('backup_action', bid=b.id, op='restore') }}"
+              onsubmit="return confirm('Восстановить из копии №{{ b.id }} файлы, которых нет в источнике?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Восстановить</button></form>
+      </td></tr>
+    {% else %}<tr><td colspan="8" class="muted">Копий пока нет — создайте полную копию.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}
