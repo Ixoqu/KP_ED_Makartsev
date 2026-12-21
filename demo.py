@@ -4,9 +4,11 @@
 Все материалы искусственные. Генератор случайных чисел запускается с постоянным значением, поэтому содержимое
 файлов при каждом запуске одинаковое.
 """
+import io
 import os
 import random
 import shutil
+import zipfile
 from datetime import datetime, timedelta
 
 from werkzeug.security import generate_password_hash
@@ -74,6 +76,42 @@ def project_files():
     return files
 
 
+def docx(paragraphs):
+    """Простейший документ Word: три обязательных файла внутри zip-архива."""
+    package = "http://schemas.openxmlformats.org/package/2006/"
+    word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+    body = "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in paragraphs)
+    parts = {"[Content_Types].xml": f'<Types xmlns="{package}content-types"><Default Extension="rels" ContentType='
+                                    f'"application/vnd.openxmlformats-package.relationships+xml"/>'
+                                    f'<Override PartName="/word/document.xml" ContentType="{word}"/></Types>',
+             "_rels/.rels": f'<Relationships xmlns="{package}relationships"><Relationship Id="rId1" Type="{office}" '
+                            f'Target="word/document.xml"/></Relationships>',
+             "word/document.xml": '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                                  f"<w:body>{body}</w:body></w:document>"}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for name, xml in parts.items():
+            info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            z.writestr(info, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + xml, zipfile.ZIP_DEFLATED)
+    return buffer.getvalue()
+
+
+def office_versions(project, rng):
+    """Две редакции в рабочих форматах: записка .docx (версии видны по тексту) и чертёж .dwg (по названию).
+    Во второй редакции чертежа есть вставка и замена части данных, остальное содержимое прежнее."""
+    words = " ".join(TOPICS).split()
+    text = [f"Проект {project}. Пояснительная записка."] + [
+        f"{n}. " + " ".join(rng.choice(words) for _ in range(12)) + f", показатель {rng.randint(100, 9999)}." for n in range(1, 41)]
+    changed = text[:]
+    for n in (7, 18, 29):
+        changed[n] += " Уточнено по замечаниям экспертизы."
+    drawing = b"AC1032" + rng.randbytes(90_000)
+    updated = drawing[:20_000] + rng.randbytes(700) + drawing[20_000:60_000] + rng.randbytes(3_000) + drawing[63_000:]
+    return {"Пояснительная_записка_ред01.docx": docx(text), "Пояснительная_записка_ред02.docx": docx(changed),
+            "План_этажа_v1.dwg": drawing, "План_этажа_v2.dwg": updated}
+
+
 def generate(target, now):
     """Создаёт файлы хранилища и задаёт им даты изменения и последнего обращения."""
     rng = random.Random(4242)
@@ -102,6 +140,13 @@ def generate(target, now):
             version, original = f"{project}/02_Версии/{di:02d}_{disc}_ред02.txt", f"{project}/01_Исходные/{di:02d}_{disc}.txt"
             modified = max(1, times[original][1] - rng.uniform(20, 120))
             times[version] = (min(times[version][0], modified), modified)
+        extra = random.Random(project)                # записки и чертежи: вторая редакция позже первой
+        first = extra.uniform(end + 60, start)
+        second = max(1, first - extra.uniform(20, 60))
+        for name, data in office_versions(project, extra).items():
+            modified = second if "02." in name or "v2" in name else first
+            path = f"{project}/02_Версии/{name}"
+            files[path], times[path] = data, (min(extra.uniform(1, 45) if end < 90 else end, modified), modified)
     # Намеренные нарушения качества и «тёмные» общие материалы
     water = files["P03_Склад/01_Исходные/05_водоснабжение.txt"].decode().replace("01.", "02.", 1)
     files["P04_Офис/02_Версии/05_водоснабжение_ред02.txt"] = water.encode()   # заголовок другого проекта

@@ -55,13 +55,15 @@
 </div>
 
 <div class="card">
-  <h2>Версии одного документа (сходство текста не меньше 60 %)</h2>
+  <h2>Версии одного документа</h2>
+  <p class="muted">У .txt и .docx сравнивается текст: версиями считаются файлы одного проекта со сходством не меньше 60 %.
+    У остальных форматов сравниваются названия без номера редакции: «План_v1» и «План_v2», «ред01» и «ред02», «изм.1» и «изм.2».</p>
   <table>
-    <tr><th>Устаревшая редакция</th><th>Актуальная редакция</th><th class="n">Сходство</th></tr>
+    <tr><th>Устаревшая редакция</th><th>Актуальная редакция</th><th class="n">Сходство текста</th></tr>
     {% for older, newer, j in r.versions %}
     <tr><td class="wrap"><a href="{{ url_for('object_page', oid=older.id) }}">{{ older.path }}</a><br><span class="muted">изменён {{ older.modified|date }}</span></td>
         <td class="wrap"><a href="{{ url_for('object_page', oid=newer.id) }}">{{ newer.path }}</a><br><span class="muted">изменён {{ newer.modified|date }}</span></td>
-        <td class="n">{{ j|pct }}</td></tr>
+        <td class="n">{{ j|pct if j is not none else "по названию" }}</td></tr>
     {% else %}<tr><td colspan="3" class="muted">Версий не найдено.</td></tr>{% endfor %}
   </table>
 </div>

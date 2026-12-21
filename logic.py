@@ -1,9 +1,12 @@
 """Логика системы: инвентаризация, дедупликация, метрики токсичности, жизненный цикл, резервные копии."""
 import base64
 import hashlib
+import html
+import io
 import json
 import os
 import re
+import zipfile
 import zlib
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -18,9 +21,12 @@ DEPARTMENTS = {"05_переписка": "Канцелярия", "00_ирд": "С
                "архитектур": "Архитектурный отдел", "конструкц": "Конструкторский отдел",
                "электроснабж": "Отдел инженерных систем", "вентиляц": "Отдел инженерных систем",
                "водоснабж": "Отдел инженерных систем", "смет": "Сметный отдел", "генплан": "Отдел генплана",
-               "благоустр": "Отдел генплана", "пожарн": "Отдел безопасности"}
-SIGNATURES = {".pdf": b"%PDF", ".docx": b"PK", ".xlsx": b"PK", ".zip": b"PK", ".jpg": b"\xff\xd8", ".png": b"\x89PNG"}
+               "благоустр": "Отдел генплана", "пожарн": "Отдел безопасности", "план_этажа": "Архитектурный отдел",
+               "записка": "Служба ГИП"}
+SIGNATURES = {".pdf": b"%PDF", ".dwg": b"AC10", ".docx": b"PK", ".xlsx": b"PK", ".zip": b"PK", ".jpg": b"\xff\xd8", ".png": b"\x89PNG"}
 COPY_NAME = re.compile(r"копия|copy|backup|\(\d+\)|\.bak$", re.IGNORECASE)
+# Номер редакции в названии: «План_ред02», «План v2», «План (изм. 3)»
+VERSION = re.compile(r"(?:^|[\s_.(-]+)(?:редакция|ред|версия|вер|изм|rev|ver|v)[\s_.-]*(\d+)\)?", re.IGNORECASE)
 WEIGHTS = {"R": 0.48, "A": 0.27, "Q": 0.16, "V": 0.09}      # веса групп по методу анализа иерархий (README)
 GROUPS = {"R": "Избыточность", "A": "Актуальность", "Q": "Качество", "V": "Объём"}
 DARK_DAYS = 365          # «тёмные данные» — нет обращений дольше этого срока
@@ -59,6 +65,23 @@ def unpack(blob):
 
 
 # ---------------- Подключение источника и инвентаризация ----------------
+def read_text(data, ext):
+    """Текст документа для поиска версий (первые 100 тысяч знаков): .txt и .docx; для остальных форматов — None."""
+    try:
+        if ext == ".docx":                            # .docx — это zip-архив, текст лежит в word/document.xml
+            xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
+            xml = re.sub(r"</w:p>|<w:tab/>|<w:br/>", " ", xml)
+            return html.unescape(re.sub(r"<[^>]+>", "", xml))[:100_000]
+        if ext == ".txt":
+            try:
+                return data.decode("utf-8")[:100_000]
+            except UnicodeDecodeError:                # старые файлы Windows
+                return data.decode("cp1251", "ignore")[:100_000]
+    except Exception:                                 # документ повреждён или закрыт паролем
+        pass
+    return None
+
+
 def file_meta(path):
     data, st = read_keep_atime(path)
     try:
@@ -66,7 +89,7 @@ def file_meta(path):
     except Exception:
         owner = os.environ.get("USERNAME", "")        # Windows: учётная запись пользователя
     ext = path.suffix.lower()
-    text = data.decode("utf-8", "ignore") if ext == ".txt" and len(data) < 131072 else None
+    text = read_text(data, ext)
     header = re.match(r"Проект (P\d\d_\S+?)\.", text or "")
     return dict(size=len(data), md5=hashlib.md5(data).hexdigest(), sha256=hashlib.sha256(data).hexdigest(),
                 packed=len(zlib.compress(data, 6)), fs_owner=owner, text=text,
@@ -168,6 +191,39 @@ def shingles(o):
     return SHINGLES[o.sha256]
 
 
+def version_key(o):
+    """Название без номера редакции и сам номер: «План_этажа_v2.dwg» → («план_этажа.dwg», 2)."""
+    stem = o.name[:len(o.name) - len(o.ext)]
+    mark = VERSION.search(stem)
+    return VERSION.sub("", stem).strip(" _.-").lower() + o.ext, int(mark.group(1)) if mark else 0
+
+
+def find_versions(active, now):
+    """Версии одного документа внутри проекта: тройки (устаревшая, новая, сходство текста).
+    Если текст есть у обоих файлов, решает его сходство: коэффициент Жаккара по трёхсловным шинглам не меньше SIMILAR.
+    Если текста нет (.dwg, .pdf и другие), сравниваются названия без номера редакции."""
+    docs = defaultdict(dict)                          # проект -> {хеш содержимого: документ}, точные копии не повторяются
+    for o in sorted(active, key=lambda o: (is_copy(o), o.path or "")):
+        if o.sha256 and o.size and o.project:
+            docs[o.project].setdefault(o.sha256, o)
+    versions = []
+    for project in docs.values():
+        keys = {o.id: version_key(o) for o in project.values()}
+        for a, b in combinations(project.values(), 2):
+            (name_a, number_a), (name_b, number_b) = keys[a.id], keys[b.id]
+            if a.text and b.text:
+                sa, sb = shingles(a), shingles(b)
+                likeness = len(sa & sb) / len(sa | sb) if sa | sb else 0
+                same = likeness >= SIMILAR
+            else:
+                likeness, same = None, name_a == name_b and (number_a or number_b)
+            if same:
+                by_number = number_a and number_b and number_a != number_b     # иначе новее тот, что изменён позже
+                older, newer = sorted((a, b), key=lambda o: keys[o.id][1] if by_number else o.modified or now)
+                versions.append((older, newer, likeness))
+    return versions
+
+
 def problems(o):
     """Проверка качества: незаполненные поля, правила предметной области, противоречивые и аномальные значения."""
     missing = [name for name, value in (("проект", o.project), ("категория", o.category_id),
@@ -203,20 +259,10 @@ def analyze(objects, now=None):
     dups = [sorted(g, key=lambda o: (is_copy(o), o.modified or now, o.path or ""))
             for g in by_hash.values() if len(g) > 1]
     redundant = {o.id for g in dups for o in g[1:]}
-    # 2. Версии одного документа: коэффициент Жаккара по трёхсловным шинглам внутри одного проекта
-    docs = defaultdict(dict)                          # проект -> {хеш содержимого: документ}
-    for o in sorted(active, key=lambda o: (is_copy(o), o.path or "")):
-        if o.text and o.project:
-            docs[o.project].setdefault(o.sha256, o)
-    versions, old = [], set()
-    for project in docs.values():
-        for a, b in combinations(project.values(), 2):
-            sa, sb = shingles(a), shingles(b)
-            jaccard = len(sa & sb) / len(sa | sb) if sa | sb else 0
-            if jaccard >= SIMILAR:
-                older, newer = sorted((a, b), key=lambda o: o.modified or now)
-                versions.append((older, newer, jaccard))
-                old |= {o.id for o in active if o.sha256 == older.sha256 and o.project == older.project}
+    # 2. Устаревшие версии (вместе со своими точными копиями)
+    versions = find_versions(active, now)
+    outdated = {(older.project, older.sha256) for older, _, _ in versions}
+    old = {o.id for o in active if (o.project, o.sha256) in outdated}
     # 3. Признаки каждого объекта
     flags = {}
     for o in active:
