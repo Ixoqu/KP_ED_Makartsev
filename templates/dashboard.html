@@ -38,7 +38,7 @@
       <tr><td>Доля резервных и производных копий</td><td class="n">{{ m.copies|pct }}</td></tr>
       <tr><td>Коэффициент сжимаемости</td><td class="n">{{ m.k_comp|num }}</td></tr>
       <tr class="sub"><td colspan="2"><b>Актуальность</b></td></tr>
-      <tr><td>Тёмные данные: нет обращений больше года</td><td class="n">{{ m.dark|pct }}</td></tr>
+      <tr><td>Тёмные данные: нет обращений дольше {{ dark_days() }} дн.</td><td class="n">{{ m.dark|pct }}</td></tr>
       <tr><td>Превышен срок хранения</td><td class="n">{{ m.expired|pct }}</td></tr>
       <tr><td>Средний · максимальный возраст, дней</td><td class="n">{{ m.age_mean|round|int }} · {{ m.age_max }}</td></tr>
       <tr class="sub"><td colspan="2"><b>Качество (доля записей)</b></td></tr>

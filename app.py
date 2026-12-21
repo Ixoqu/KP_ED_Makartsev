@@ -7,10 +7,8 @@ import io
 import math
 import re
 import secrets
-import threading
-import time
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from flask import Flask, Response, abort, flash, redirect, render_template, request, url_for
 from flask_login import LoginManager, current_user, login_user, logout_user
@@ -52,14 +50,14 @@ def visible():
     return DataObject.query.filter_by(owner_id=current_user.id) if current_user.role == "owner" else DataObject.query
 
 
-def number(field, label, cast=int, low=0):
+def number(field, label, cast=int, low=0, high=10 ** 12):
     """Число из формы с понятным сообщением об ошибке ввода."""
     try:
         value = cast(request.form.get(field, "").replace(",", ".").strip())
     except ValueError:
         raise ValueError(f"Поле «{label}»: введите число.") from None
-    if value < low:
-        raise ValueError(f"Поле «{label}»: значение не может быть меньше {low}.")
+    if not low <= value <= high:                       # сюда же попадают nan и inf
+        raise ValueError(f"Поле «{label}»: допустимы значения от {low} до {high}.")
     return value
 
 
@@ -72,6 +70,13 @@ def load_user(user_id):
 def require_login():                                   # без входа доступны только вход, регистрация и стили
     if not current_user.is_authenticated and request.endpoint not in ("login", "register", "static"):
         return redirect(url_for("login"))
+
+
+@app.before_request
+def daily_rules():
+    """Раз в сутки правила хранения применяются сами: при первом обращении к программе, даже если она была выключена."""
+    if request.endpoint != "static" and logic.rules_due():
+        logic.apply_rules(None)
 
 
 # ---------------- Форматирование чисел для шаблонов ----------------
@@ -107,7 +112,7 @@ def date(d):
 LABELS = {"active": "активен", "archived": "в архиве", "deleted": "удалён", "missing": "нет в источнике",
           "pending": "ждёт подтверждения", "approved": "подтверждена", "rejected": "отклонена", "done": "исполнена",
           "archive": "архивирование", "delete": "удаление", "full": "полная", "incremental": "инкрементальная"}
-app.jinja_env.globals.update(can=can, ROLES=ROLES, LABELS=LABELS, SECTIONS=logic.SECTIONS, GROUPS=logic.GROUPS,
+app.jinja_env.globals.update(can=can, dark_days=logic.dark_days, ROLES=ROLES, LABELS=LABELS, SECTIONS=logic.SECTIONS, GROUPS=logic.GROUPS,
                              WEIGHTS=logic.WEIGHTS)
 
 
@@ -241,7 +246,7 @@ def objects():
     if since:
         q = q.filter(DataObject.accessed >= since)
     if until:
-        q = q.filter(DataObject.accessed < until + timedelta(days=1))
+        q = q.filter(DataObject.accessed <= until.replace(hour=23, minute=59, second=59))
     rows = q.all()
     text = a.get("q", "").strip().lower()
     if text:                                           # поиск по названию, пути, проекту, подразделению, описанию, хешу
@@ -433,7 +438,7 @@ def save_category():
     fields = ["name", "pattern", "retention_days", "action", "is_copy"]
     before = {f: getattr(cat, f) for f in fields}
     cat.name, cat.pattern = form.get("name", "").strip(), form.get("pattern", "").strip()
-    cat.retention_days = number("retention_days", "Срок хранения, дней", low=1)
+    cat.retention_days = number("retention_days", "Срок хранения, дней", low=1, high=36500)
     cat.action, cat.is_copy = form.get("action"), bool(form.get("is_copy"))
     if not cat.name or not cat.pattern or cat.action not in ("archive", "delete"):
         raise ValueError("Заполните название, шаблон пути и действие по истечении срока.")
@@ -443,6 +448,17 @@ def save_category():
     log(current_user, "Правило хранения и классификации", cat.name, None,
         {f: [str(before[f]), str(getattr(cat, f))] for f in fields if before[f] != getattr(cat, f)})
     flash(f"Правило «{cat.name}» сохранено.", "ok")
+    return redirect(url_for("lifecycle"))
+
+
+@app.post("/dark")
+def dark_period():
+    need("rules")
+    days, before = number("dark_days", "Срок без обращений, дней", low=1, high=36500), logic.dark_days()
+    db.session.merge(Setting(key="dark_days", value=str(days)))
+    db.session.commit()
+    log(current_user, "Срок для тёмных данных", "", None, {"дней без обращений": [str(before), str(days)]})
+    flash(f"Сохранено: тёмными считаются данные без обращений дольше {days} дн.", "ok")
     return redirect(url_for("lifecycle"))
 
 
@@ -597,6 +613,8 @@ def user_error(e):
     db.session.rollback()
     if isinstance(e, OSError):
         e = f"Файл или папка недоступны ({e.strerror}: {e.filename}). Проверьте источник данных и проведите инвентаризацию."
+    if request.endpoint == "dashboard":                # ошибка на самой главной странице: перенаправлять некуда
+        return render_template("error.html", code=400, title="Ошибка в данных", text=str(e)), 400
     flash(str(e), "error")
     back = request.referrer if request.referrer and request.referrer != request.url else url_for("dashboard")
     return redirect(back)
@@ -625,23 +643,11 @@ def crash(e):
                            text=f"{type(e).__name__}: {e}. Повторите действие; если ошибка повторяется — перезапустите приложение."), 500
 
 
-def daily_rules():
-    """Раз в сутки правила хранения применяются автоматически (архив — сразу, удаление — через заявки)."""
-    while True:
-        time.sleep(24 * 3600)
-        with app.app_context():
-            try:
-                logic.apply_rules(None)
-            except Exception as e:
-                app.logger.error("Автоматическое применение правил: %s", e)
-
-
 if __name__ == "__main__":
     with app.app_context():
         db.create_all()
         if not User.query.first():
             import demo
             print(f"Первый запуск: созданы демо-данные (файлов {demo.seed()}).")
-    threading.Thread(target=daily_rules, daemon=True).start()
     print("DedupSystem: откройте в браузере http://127.0.0.1:5000  (остановка — Ctrl+C)")
     app.run(host="127.0.0.1", port=5000, threaded=False)

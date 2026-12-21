@@ -32,7 +32,7 @@
         {% if f.old %}<span class="tag yellow">устаревшая версия</span>{% endif %}
         {% if not (f.redundant or f.backup or f.old) %}нет{% endif %}</dd>
       <dt>Актуальность</dt><dd>
-        {% if f.dark %}<span class="tag blue">тёмные данные: нет обращений больше года</span>{% endif %}
+        {% if f.dark %}<span class="tag blue">тёмные данные: нет обращений дольше {{ dark_days() }} дн.</span>{% endif %}
         {% if f.expired %}<span class="tag red">истёк срок хранения</span>{% endif %}
         {% if not (f.dark or f.expired) %}актуален{% endif %}</dd>
       <dt>Качество</dt><dd>

@@ -6,7 +6,7 @@
 <div class="stats">
   <div class="stat"><span>Групп полных дубликатов</span><b>{{ r.dups|length }}</b><span>лишних копий: {{ r.metrics.dup_count }}</span></div>
   <div class="stat"><span>Пар версий одного документа</span><b>{{ r.versions|length }}</b></div>
-  <div class="stat"><span>Тёмных данных</span><b>{{ r.metrics.dark|pct }}</b><span>объёма без обращений больше года</span></div>
+  <div class="stat"><span>Тёмных данных</span><b>{{ r.metrics.dark|pct }}</b><span>объёма без обращений дольше {{ dark_days() }} дн.</span></div>
   <div class="stat"><span>Объектов с нарушениями качества</span><b>{{ bad|length }}</b></div>
   <div class="stat"><span>Можно высвободить</span><b>{{ freed|size }}</b><span>{{ (freed / r.metrics.total if r.metrics.total else 0)|pct }} объёма</span></div>
 </div>
@@ -88,7 +88,7 @@
 </div>
 
 <div class="card">
-  <h2>Тёмные данные (нет обращений больше года): {{ dark|length }}</h2>
+  <h2>Тёмные данные (нет обращений дольше {{ dark_days() }} дн.): {{ dark|length }}</h2>
   <details><summary>Показать список</summary>
   <table>
     <tr><th>Объект</th><th>Последнее обращение</th><th class="n">Объём</th></tr>

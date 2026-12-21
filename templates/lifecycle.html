@@ -7,7 +7,7 @@
   <h2>Правила хранения и классификации</h2>
   <p class="muted">Файл относится к первой категории, шаблону пути которой он соответствует (* — любые символы).
     Когда срок хранения истёк, данные категорий с действием «архивирование» переводятся в архив автоматически
-    (раз в сутки или по кнопке). Для удаления создаётся заявка: её подтверждает дата-стюард, исполняет администратор.</p>
+    (раз в сутки при первом обращении к программе или по кнопке). Для удаления создаётся заявка: её подтверждает дата-стюард, исполняет администратор.</p>
   <table>
     <tr><th>Категория</th><th>Шаблон пути</th><th class="n">Срок хранения, дней</th><th>По истечении срока</th><th>Резервные копии</th><th></th></tr>
     {% for c in categories + ([None] if can('rules') else []) %}{% set fid = 'cat' ~ (c.id if c else 'new') %}
@@ -40,6 +40,16 @@
         onsubmit="return confirm('Заново определить категорию, проект и подразделение всех файлов? Ручные правки этих полей будут заменены.')">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="light">Применить правила классификации</button></form>
   {% endif %}
+</div>
+
+<div class="card">
+  <h2>Тёмные данные</h2>
+  <form class="row" method="post" action="{{ url_for('dark_period') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Нет обращений дольше, дней
+      <input name="dark_days" value="{{ dark_days() }}" size="8" {{ 'disabled' if not can('rules') }}></label>
+    {% if can('rules') %}<button>Сохранить</button>{% endif %}
+  </form>
 </div>
 
 <div class="card">

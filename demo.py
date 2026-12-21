@@ -191,6 +191,7 @@ def seed():
     for name, pattern, days, action, is_copy in CATEGORIES:
         db.session.add(Category(name=name, pattern=pattern, retention_days=days, action=action, is_copy=is_copy))
     db.session.add(Setting(key="source", value=str(INSTANCE / "demo_source")))
+    db.session.add(Setting(key="rules_applied", value=datetime.now().isoformat()))   # первые сутки правила сами не применяются
     db.session.commit()
     now = datetime.now()
     count = generate(INSTANCE / "demo_source", now)

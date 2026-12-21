@@ -30,7 +30,6 @@ COPY_NAME = re.compile(r"копия|copy|backup|\(\d+\)|\.bak$", re.IGNORECASE)
 VERSION = re.compile(r"(?:^|[\s_.(-]+)(?:редакция|ред|версия|вер|изм|rev|ver|v)[\s_.-]*(\d+)\)?", re.IGNORECASE)
 WEIGHTS = {"R": 0.48, "A": 0.27, "Q": 0.16, "V": 0.09}      # веса групп по методу анализа иерархий (README)
 GROUPS = {"R": "Избыточность", "A": "Актуальность", "Q": "Качество", "V": "Объём"}
-DARK_DAYS = 365          # «тёмные данные» — нет обращений дольше этого срока
 SIMILAR = 0.6            # порог сходства текстов (коэффициент Жаккара) для версий
 GIB = 2 ** 30
 
@@ -42,6 +41,11 @@ def setting(key, default=""):
 
 def source_dir():
     return Path(setting("source", INSTANCE / "demo_source"))
+
+
+def dark_days():
+    """Через сколько дней без обращений данные считаются «тёмными» (задаётся на странице «Жизненный цикл»)."""
+    return int(setting("dark_days", 365))
 
 
 def read_keep_atime(path):
@@ -83,17 +87,30 @@ def read_text(data, ext):
     return None
 
 
+def file_owner(path):
+    """Владелец файла в операционной системе; пустая строка, если узнать не удалось."""
+    try:
+        if os.name != "nt":
+            return path.owner()                       # Linux, macOS
+        from ctypes import WinDLL, byref, c_ulong, c_void_p, create_unicode_buffer
+        advapi, sid, descriptor = WinDLL("advapi32"), c_void_p(), c_void_p()    # Windows: владелец из прав доступа NTFS
+        if advapi.GetNamedSecurityInfoW(str(path), 1, 1, byref(sid), None, None, None, byref(descriptor)):
+            return ""
+        name, domain = create_unicode_buffer(256), create_unicode_buffer(256)
+        found = advapi.LookupAccountSidW(None, sid, name, byref(c_ulong(256)), domain, byref(c_ulong(256)), byref(c_ulong()))
+        WinDLL("kernel32").LocalFree(descriptor)
+        return name.value if found else ""
+    except Exception:
+        return ""
+
+
 def file_meta(path):
     data, st = read_keep_atime(path)
-    try:
-        owner = path.owner()                          # Linux, macOS
-    except Exception:
-        owner = os.environ.get("USERNAME", "")        # Windows: учётная запись пользователя
     ext = path.suffix.lower()
     text = read_text(data, ext)
     header = re.match(r"Проект (P\d\d_\S+?)\.", text or "")
     return dict(size=len(data), md5=hashlib.md5(data).hexdigest(), sha256=hashlib.sha256(data).hexdigest(),
-                packed=len(zlib.compress(data, 6)), fs_owner=owner, text=text,
+                packed=len(zlib.compress(data, 6)), fs_owner=file_owner(path), text=text,
                 header=header.group(1) if header else "",
                 signature_ok=data.startswith(SIGNATURES[ext]) if ext in SIGNATURES else True,
                 created=datetime.fromtimestamp(min(getattr(st, "st_birthtime", st.st_ctime), st.st_mtime)),
@@ -265,12 +282,12 @@ def analyze(objects, now=None):
     outdated = {(older.project, older.sha256) for older, _, _ in versions}
     old = {o.id for o in active if (o.project, o.sha256) in outdated}
     # 3. Признаки каждого объекта
-    flags = {}
+    flags, dark_limit = {}, dark_days()
     for o in active:
         missing, invalid, conflict = problems(o)
         age = max(0, (now - o.modified).days) if o.modified else 0
         flags[o.id] = dict(redundant=o.id in redundant, backup=is_copy(o), old=o.id in old, age=age,
-                           dark=(now - (o.accessed or o.modified or now)).days > DARK_DAYS,
+                           dark=(now - (o.accessed or o.modified or now)).days > dark_limit,
                            expired=bool(o.category and age > o.category.retention_days),
                            missing=missing, invalid=invalid, conflict=conflict)
     # 4. Метрики по группам
@@ -516,8 +533,15 @@ def execute(req, user):
     req.status, req.done_by_id = "done", user.id
 
 
+def rules_due():
+    """Прошли ли сутки с последнего применения правил хранения."""
+    last = setting("rules_applied")
+    return not last or datetime.now() - datetime.fromisoformat(last) > timedelta(days=1)
+
+
 def apply_rules(user):
     """Правила хранения: истёк срок → перевод в архив автоматически или заявка на удаление (нужно подтверждение)."""
+    db.session.merge(Setting(key="rules_applied", value=datetime.now().isoformat()))
     now, archived, requested, errors = datetime.now(), 0, 0, 0
     for o in DataObject.query.filter_by(status="active").all():
         if not (o.path and o.category and o.modified and (now - o.modified).days > o.category.retention_days):
