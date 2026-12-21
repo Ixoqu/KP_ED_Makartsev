@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Дашборд{% endblock %}
+{% block content %}
+{% set m = r.metrics %}
+<h1>Экологичность данных{% if current_user.role == 'owner' %}: ваши наборы данных{% endif %}
+  {% if can('report') %}<a class="button" style="float:right; font-size:14px" href="{{ url_for('report') }}">Выгрузить отчёт (CSV)</a>{% endif %}</h1>
+
+<div class="stats">
+  <div class="stat index"><span>Интегральный индекс экологичности</span>
+    <b class="grade-{{ r.grade }}">{{ r.index|num }}</b><span>класс {{ r.grade }} (шкала A–E)</span>
+    <div class="bar"><i style="width: {{ r.index }}%; background: #1e8a4c"></i></div></div>
+  <div class="stat"><span>Пользователей системы</span><b>{{ users }}</b></div>
+  <div class="stat"><span>Объектов данных в БД</span><b>{{ objects }}</b><span>активных: {{ m.count }}</span></div>
+  <div class="stat"><span>Объём активных данных</span><b>{{ m.total|size }}</b></div>
+  <div class="stat"><span>Избыточных точных копий</span><b>{{ m.dup_count }}</b><span>{{ m.dup|pct }} объёма</span></div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Токсичность по группам метрик</h2>
+    <table>
+      <tr><th>Группа</th><th class="n">Вес</th><th class="n">Токсичность</th><th></th></tr>
+      {% for g, name in GROUPS.items() %}
+      <tr><td>{{ name }}</td><td class="n">{{ WEIGHTS[g] }}</td><td class="n">{{ r.tox[g]|pct }}</td>
+          <td><div class="bar"><i style="width: {{ 100 * r.tox[g] }}%"></i></div></td></tr>
+      {% endfor %}
+    </table>
+    <p class="muted">Индекс = 100 · (1 − Σ вес · токсичность). Классы: A ≥ 85, B ≥ 70, C ≥ 55, D ≥ 40, E — ниже.</p>
+  </div>
+  <div class="card">
+    <h2>Метрики</h2>
+    <table>
+      <tr class="sub"><td colspan="2"><b>Объём</b></td></tr>
+      <tr><td>Общий объём · объектов</td><td class="n">{{ m.total|size }} · {{ m.count }}</td></tr>
+      <tr><td>Рост объёма за 12 месяцев</td><td class="n">{{ m.growth|pct }}</td></tr>
+      <tr class="sub"><td colspan="2"><b>Избыточность</b></td></tr>
+      <tr><td>Доля дубликатов (по объёму)</td><td class="n">{{ m.dup|pct }}</td></tr>
+      <tr><td>Доля резервных и производных копий</td><td class="n">{{ m.copies|pct }}</td></tr>
+      <tr><td>Коэффициент сжимаемости</td><td class="n">{{ m.k_comp|num }}</td></tr>
+      <tr class="sub"><td colspan="2"><b>Актуальность</b></td></tr>
+      <tr><td>Тёмные данные: нет обращений больше года</td><td class="n">{{ m.dark|pct }}</td></tr>
+      <tr><td>Превышен срок хранения</td><td class="n">{{ m.expired|pct }}</td></tr>
+      <tr><td>Средний · максимальный возраст, дней</td><td class="n">{{ m.age_mean|round|int }} · {{ m.age_max }}</td></tr>
+      <tr class="sub"><td colspan="2"><b>Качество (доля записей)</b></td></tr>
+      <tr><td>Не заполнены обязательные поля</td><td class="n">{{ m.missing|pct }}</td></tr>
+      <tr><td>Не прошли верификацию по правилам</td><td class="n">{{ m.invalid|pct }}</td></tr>
+      <tr><td>Противоречивые и аномальные значения</td><td class="n">{{ m.conflict|pct }}</td></tr>
+    </table>
+  </div>
+</div>
+<br>
+<div class="grid two">
+  <div class="card"><h2>Динамика индекса и токсичности групп, %</h2><div class="chart"><canvas id="dynamics"></canvas></div></div>
+  <div class="card"><h2>Динамика объёма хранилища, МБ</h2><div class="chart"><canvas id="volume"></canvas></div></div>
+  {% for title, data in charts %}
+  <div class="card"><h2>{{ title }}</h2><div class="chart"><canvas id="chart{{ loop.index }}"></canvas></div></div>
+  {% endfor %}
+</div>
+<br>
+<div class="card">
+  <h2>Рекомендации по повышению индекса и прогноз эффекта</h2>
+  <table>
+    <tr><th>Мера (выполняются по порядку)</th><th class="n">Объектов</th><th class="n">Высвобождается</th>
+        <th class="n">Снижение стоимости, ₽/год</th><th class="n">Экономия энергии, кВт·ч/год</th><th class="n">Индекс после</th></tr>
+    <tr class="sub"><td>Текущее состояние</td><td></td><td></td><td></td><td></td><td class="n">{{ r.index|num }}</td></tr>
+    {% for rec in recs %}
+    <tr><td>{{ rec.title }}</td><td class="n">{{ rec.count }}</td>
+        <td class="n">{{ rec.freed|size }} ({{ (rec.freed / m.total if m.total else 0)|pct }})</td>
+        <td class="n">{{ rec.rub|num }}</td><td class="n">{{ rec.kwh|num }}</td><td class="n"><b>{{ rec.index|num }}</b></td></tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">Проблем не найдено — рекомендаций нет.</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Стоимость и энергия считаются по удельным показателям со страницы «Стоимость» и пропорциональны
+    объёму, поэтому их снижение в процентах равно доле высвобождаемого объёма.</p>
+</div>
+
+<script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>
+<script>
+  const points = {{ history|tojson }}, charts = {{ charts|tojson }}, groups = {{ GROUPS.items()|list|tojson }};
+  const options = {maintainAspectRatio: false, animation: false};
+  const dates = points.map(p => p.date.split('-').reverse().join('.'));
+  new Chart(document.getElementById('dynamics'), {type: 'line', options: {...options, scales: {y: {min: 0, max: 100}}},
+    data: {labels: dates, datasets: [{label: 'Индекс', data: points.map(p => p.index), borderWidth: 3},
+      ...groups.map(([g, name]) => ({label: name, data: points.map(p => p[g]), borderWidth: 1.5}))]}});
+  new Chart(document.getElementById('volume'), {type: 'bar', options: {...options, plugins: {legend: {display: false}}},
+    data: {labels: dates, datasets: [{label: 'МБ', data: points.map(p => (p.volume / 1048576).toFixed(2))}]}});
+  charts.forEach(([title, data], i) => new Chart(document.getElementById('chart' + (i + 1)), {type: 'bar',
+    options: {...options, indexAxis: 'y', plugins: {legend: {display: false}}},
+    data: {labels: data.map(d => d[0]), datasets: [{label: 'МБ', data: data.map(d => d[1])}]}}));
+</script>
+{% endblock %}

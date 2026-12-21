@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Объекты{% endblock %}
+{% block content %}
+<h1>Объекты данных
+  {% if can('edit') or can('edit_own') %}<a class="button" style="float:right; font-size:14px" href="{{ url_for('object_page') }}">Добавить объект</a>{% endif %}</h1>
+
+{% if can('scan') %}
+<div class="card">
+  <h2>Источник данных и инвентаризация</h2>
+  <form class="row" method="post" action="{{ url_for('scan') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label style="flex:1">Папка файлового хранилища <input name="source" value="{{ source }}"></label>
+    <button>Провести инвентаризацию</button>
+  </form>
+  <p class="muted">Собираются имя, тип, объём, владелец, даты создания, изменения и последнего обращения, MD5 и SHA-256 каждого файла.</p>
+</div>
+{% endif %}
+
+{% if can('upload') %}
+<div class="card">
+  <h2>Регистрация и загрузка набора данных</h2>
+  <form class="row" method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Набор данных (проект) <input name="project" placeholder="P07_Поликлиника" required></label>
+    <label>Раздел <select name="section">{% for s in SECTIONS %}<option>{{ s }}</option>{% endfor %}</select></label>
+    <label>Файлы <input type="file" name="files" multiple required></label>
+    <button>Загрузить</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Поиск и сортировка</h2>
+  <form class="row" method="get">
+    <label style="flex:1; min-width:200px">Текст: имя, путь, проект, подразделение, хеш <input name="q" value="{{ a.q }}"></label>
+    <label>Тип <select name="ext"><option value="">все</option>
+      {% for e in exts %}<option {{ 'selected' if a.ext == e }}>{{ e }}</option>{% endfor %}</select></label>
+    <label>Категория <select name="category"><option value="">все</option>
+      {% for c in categories %}<option value="{{ c.id }}" {{ 'selected' if a.category == c.id|string }}>{{ c.name }}</option>{% endfor %}</select></label>
+    <label>Статус <select name="status">
+      {% for s in ['active', 'archived', 'deleted', 'missing'] %}<option value="{{ s }}" {{ 'selected' if status == s }}>{{ LABELS[s] }}</option>{% endfor %}
+      <option value="" {{ 'selected' if not status }}>все</option></select></label>
+    <label>Объём от, КБ <input name="size_min" value="{{ a.size_min }}" size="6"></label>
+    <label>до, КБ <input name="size_max" value="{{ a.size_max }}" size="6"></label>
+    <label>Обращение с <input type="date" name="since" value="{{ a.since }}"></label>
+    <label>по <input type="date" name="until" value="{{ a.until }}"></label>
+    <label>Сортировка <select name="sort">
+      {% for key, name in [('name', 'по алфавиту'), ('modified', 'по дате изменения'), ('accessed', 'по дате обращения'),
+                           ('size', 'по объёму'), ('toxicity', 'по токсичности')] %}
+      <option value="{{ key }}" {{ 'selected' if a.sort == key }}>{{ name }}</option>{% endfor %}</select></label>
+    <label>Порядок <select name="order"><option value="asc">по возрастанию</option>
+      <option value="desc" {{ 'selected' if a.order == 'desc' }}>по убыванию</option></select></label>
+    <button>Найти</button>
+    <a class="button light" style="color:#1f2933" href="{{ url_for('objects') }}">Сбросить</a>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Найдено: {{ rows|length }}</h2>
+  <table>
+    <tr><th>Объект</th><th>Тип</th><th class="n">Объём</th><th>Владелец</th><th>Категория</th>
+        <th>Изменён</th><th>Обращение</th><th class="n">Токсичность</th><th>Признаки</th><th>Статус</th></tr>
+    {% for o in rows %}{% set f = flags.get(o.id) %}
+    <tr>
+      <td><a href="{{ url_for('object_page', oid=o.id) }}">{{ o.name }}</a><br>
+          <span class="muted">{{ o.path or 'запись без файла' }}</span></td>
+      <td>{{ o.ext }}</td><td class="n">{{ o.size|size }}</td>
+      <td>{{ o.owner.username if o.owner else '—' }}</td><td>{{ o.category.name if o.category else '—' }}</td>
+      <td>{{ o.modified|date }}</td><td>{{ o.accessed|date }}</td>
+      <td class="n">{{ f.toxicity|num if f else '—' }}</td>
+      <td class="tags">{% if f %}
+        {% if f.redundant %}<span class="tag red">дубликат</span>{% endif %}
+        {% if f.backup %}<span class="tag yellow">копия</span>{% endif %}
+        {% if f.old %}<span class="tag yellow">старая версия</span>{% endif %}
+        {% if f.dark %}<span class="tag blue">тёмные</span>{% endif %}
+        {% if f.expired %}<span class="tag red">срок истёк</span>{% endif %}
+        {% set q = f.missing|length + f.invalid|length + f.conflict|length %}
+        {% if q %}<span class="tag yellow">качество: {{ q }}</span>{% endif %}
+      {% endif %}</td>
+      <td>{{ LABELS[o.status] }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="10" class="muted">По заданным условиям ничего не найдено. Измените условия поиска или нажмите «Сбросить».</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

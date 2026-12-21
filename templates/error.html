@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Ошибка {{ code }}{% endblock %}
+{% block content %}
+<div class="card" style="max-width: 640px; margin: 8vh auto">
+  <p class="muted">Ошибка {{ code }}</p>
+  <h1>{{ title }}</h1>
+  <p>{{ text }}</p>
+  <p><a class="button" href="{{ url_for('dashboard') if current_user.is_authenticated else url_for('login') }}">
+    {{ "На главную" if current_user.is_authenticated else "Ко входу" }}</a></p>
+</div>
+{% endblock %}

@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Анализ{% endblock %}
+{% block content %}
+<h1>Анализ избыточности и качества</h1>
+
+<div class="stats">
+  <div class="stat"><span>Групп полных дубликатов</span><b>{{ r.dups|length }}</b><span>лишних копий: {{ r.metrics.dup_count }}</span></div>
+  <div class="stat"><span>Пар версий одного документа</span><b>{{ r.versions|length }}</b></div>
+  <div class="stat"><span>Тёмных данных</span><b>{{ r.metrics.dark|pct }}</b><span>объёма без обращений больше года</span></div>
+  <div class="stat"><span>Объектов с нарушениями качества</span><b>{{ bad|length }}</b></div>
+  <div class="stat"><span>Можно высвободить</span><b>{{ freed|size }}</b><span>{{ (freed / r.metrics.total if r.metrics.total else 0)|pct }} объёма</span></div>
+</div>
+
+<div class="card">
+  <h2>Кандидаты на архивирование или удаление: {{ candidates|length }} объектов, {{ freed|size }}</h2>
+  <table>
+    <tr><th>Причина</th><th class="n">Объектов</th><th class="n">Высвобождается</th></tr>
+    {% for group in candidates|groupby(1) %}
+    <tr><td>{{ group.grouper }}</td><td class="n">{{ group.list|length }}</td>
+        <td class="n">{{ group.list|map(attribute='0.size')|sum|size }}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">Кандидатов нет.</td></tr>{% endfor %}
+  </table>
+  {% if candidates %}
+  <details><summary>Показать все объекты</summary>
+  <table>
+    <tr><th>Объект</th><th>Причина</th><th>Предлагаемое действие</th><th class="n">Высвобождается</th><th></th></tr>
+    {% for o, reason, action in candidates %}
+    <tr><td><a href="{{ url_for('object_page', oid=o.id) }}">{{ o.path or o.name }}</a></td><td>{{ reason }}</td>
+        <td>{{ action }}</td><td class="n">{{ o.size|size }}</td>
+        <td>{% if o.id in open_requests %}<span class="tag green">заявка в работе</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  </details>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Полные дубликаты (совпадает SHA-256)</h2>
+  <p class="muted">Первым указан эталон, который остаётся. Остальные файлы — лишние копии с тем же содержимым.</p>
+  <table>
+    {% for g in r.dups %}
+    <tr class="sub"><td colspan="2"><b>Эталон:</b> <a href="{{ url_for('object_page', oid=g[0].id) }}">{{ g[0].path or g[0].name }}</a>
+        · {{ g[0].size|size }} · копий {{ g|length - 1 }}</td>
+      <td class="n">{% if g[1:]|rejectattr('id', 'in', open_requests)|list %}
+        {% if can('confirm') %}<form class="inline" method="post" action="{{ url_for('confirm_duplicates') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="sha" value="{{ g[0].sha256 }}">
+          <button>Подтвердить дубликаты</button></form>{% endif %}
+        {% else %}<span class="tag green">заявки на удаление созданы</span>{% endif %}</td></tr>
+    {% for o in g[1:] %}
+    <tr><td>копия: <a href="{{ url_for('object_page', oid=o.id) }}">{{ o.path or o.name }}</a></td><td class="n">{{ o.size|size }}</td><td></td></tr>
+    {% endfor %}
+    {% else %}<tr><td class="muted">Полных дубликатов нет.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>Версии одного документа (сходство текста не меньше 60 %)</h2>
+  <table>
+    <tr><th>Устаревшая редакция</th><th>Актуальная редакция</th><th class="n">Сходство</th></tr>
+    {% for older, newer, j in r.versions %}
+    <tr><td><a href="{{ url_for('object_page', oid=older.id) }}">{{ older.path }}</a><br><span class="muted">изменён {{ older.modified|date }}</span></td>
+        <td><a href="{{ url_for('object_page', oid=newer.id) }}">{{ newer.path }}</a><br><span class="muted">изменён {{ newer.modified|date }}</span></td>
+        <td class="n">{{ j|pct }}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">Версий не найдено.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>Тёмные данные (нет обращений больше года): {{ dark|length }}</h2>
+  <details><summary>Показать список</summary>
+  <table>
+    <tr><th>Объект</th><th>Последнее обращение</th><th class="n">Объём</th></tr>
+    {% for o in dark %}
+    <tr><td><a href="{{ url_for('object_page', oid=o.id) }}">{{ o.path or o.name }}</a></td><td>{{ o.accessed|date }}</td><td class="n">{{ o.size|size }}</td></tr>
+    {% endfor %}
+  </table>
+  </details>
+</div>
+
+<div class="card" id="quality">
+  <h2>Проверка качества и верификация: нарушения у {{ bad|length }} объектов
+    {% if can('quality') %}<form class="inline" method="post" action="{{ url_for('quality_check') }}" style="float:right">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Запустить проверку</button></form>{% endif %}</h2>
+  <p class="muted">Обязательные поля: проект, категория, подразделение, владелец. Правила: файл лежит в папке проекта PNN_… и в стандартном
+    разделе, временные файлы — только в 06_Временные. Противоречия и аномалии: пустой файл, в заголовке другой проект, содержимое не
+    соответствует расширению, дата в будущем.</p>
+  <table>
+    <tr><th>Объект</th><th>Не заполнено</th><th>Нарушены правила</th><th>Противоречия и аномалии</th></tr>
+    {% for o in bad %}{% set f = r.flags[o.id] %}
+    <tr><td><a href="{{ url_for('object_page', oid=o.id) }}">{{ o.path or o.name }}</a></td>
+        <td>{{ f.missing|join(', ') }}</td><td>{{ f.invalid|join(', ') }}</td><td>{{ f.conflict|join(', ') }}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">Нарушений нет.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

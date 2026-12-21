@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} — DedupSystem</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+{% if current_user.is_authenticated %}
+<header>
+  <a class="logo" href="{{ url_for('dashboard') }}">DedupSystem</a>
+  <nav>
+    <a href="{{ url_for('dashboard') }}">Дашборд</a>
+    <a href="{{ url_for('objects') }}">Объекты</a>
+    <a href="{{ url_for('analysis') }}">Анализ</a>
+    {% if can('journal') %}<a href="{{ url_for('journal') }}">Журнал</a>{% endif %}
+    <a href="{{ url_for('about') }}">Об авторе</a>
+  </nav>
+  <span class="who">{{ current_user.username }} · {{ ROLES[current_user.role] }} · <a href="{{ url_for('logout') }}">Выйти</a></span>
+</header>
+{% endif %}
+<div class="toasts">
+  {% for kind, message in get_flashed_messages(with_categories=true) %}
+  <div class="toast {{ kind }}" onclick="this.remove()">{{ message }}</div>
+  {% endfor %}
+</div>
+<main>{% block content %}{% endblock %}</main>
+<script>setTimeout(() => document.querySelectorAll('.toast.ok').forEach(t => t.remove()), 7000)</script>
+</body>
+</html>

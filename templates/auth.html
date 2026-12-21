@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ "Регистрация" if register else "Вход" }}{% endblock %}
+{% block content %}
+<div class="card login">
+  <h1>DedupSystem</h1>
+  <p class="muted">Система дедупликации данных в хранилище проектной организации</p>
+  <h2>{{ "Регистрация владельца данных" if register else "Вход в систему" }}</h2>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Имя пользователя <input name="username" required autofocus></label>
+    <label>Пароль <input name="password" type="password" required></label>
+    {% if register %}<label>Повторите пароль <input name="password2" type="password" required></label>{% endif %}
+    <button>{{ "Зарегистрироваться" if register else "Войти" }}</button>
+  </form>
+  <p class="muted">
+    {% if register %}Уже есть учётная запись? <a href="{{ url_for('login') }}">Войти</a>
+    {% else %}Нет учётной записи? <a href="{{ url_for('register') }}">Зарегистрироваться</a>{% endif %}
+  </p>
+</div>
+{% endblock %}

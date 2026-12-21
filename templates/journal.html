@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Журнал{% endblock %}
+{% block content %}
+<h1>Журнал доступа и изменений</h1>
+
+<div class="card">
+  <form class="row" method="get">
+    <label>Пользователь <input name="user" value="{{ a.user }}"></label>
+    <label style="flex:1">Действие или подробности <input name="q" value="{{ a.q }}"></label>
+    <label>С даты <input type="date" name="since" value="{{ a.since }}"></label>
+    <label>По дату <input type="date" name="until" value="{{ a.until }}"></label>
+    <button>Найти</button>
+    <a class="button light" style="color:#1f2933" href="{{ url_for('journal') }}">Сбросить</a>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Записей: {{ rows|length }}</h2>
+  <table>
+    <tr><th>Время</th><th>Пользователь</th><th>Действие</th><th>Подробности</th><th>Изменения</th></tr>
+    {% for e in rows %}
+    <tr><td style="white-space:nowrap">{{ e.time }}</td><td>{{ e.user }}<br><span class="muted">{{ e.role }}</span></td>
+      <td>{{ e.action }}</td>
+      <td>{% if e.obj_id %}<a href="{{ url_for('object_page', oid=e.obj_id) }}">{{ e.details }}</a>{% else %}{{ e.details }}{% endif %}</td>
+      <td>{% for k, v in e.changes.items() %}<div>{{ k }}: «{{ v[0] }}» → «{{ v[1] }}»</div>{% endfor %}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">Записей по заданным условиям нет.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

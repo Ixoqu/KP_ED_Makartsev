@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}{{ obj.name or "Новый объект" }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('objects') }}">← К списку объектов</a></p>
+<h1>{{ obj.name or "Новый объект" }}</h1>
+
+<div class="grid">
+  {% if obj.id %}
+  <div class="card">
+    <h2>Собранные метаданные</h2>
+    <dl>
+      <dt>Путь в источнике</dt><dd>{{ obj.path or "запись без файла (внесена вручную)" }}</dd>
+      <dt>Тип · объём</dt><dd>{{ obj.ext or "—" }} · {{ obj.size|size }} ({{ obj.size }} Б)</dd>
+      {% if obj.packed %}<dt>После сжатия</dt><dd>{{ obj.packed|size }}, коэффициент {{ (obj.size / obj.packed)|num }}</dd>{% endif %}
+      <dt>Владелец файла (ОС)</dt><dd>{{ obj.fs_owner or "—" }}</dd>
+      <dt>Создан · изменён</dt><dd>{{ obj.created|date }} · {{ obj.modified|date }}</dd>
+      <dt>Последнее обращение</dt><dd>{{ obj.accessed|date }}</dd>
+      <dt>MD5</dt><dd>{{ obj.md5 or "—" }}</dd>
+      <dt>SHA-256</dt><dd>{{ obj.sha256 or "—" }}</dd>
+      <dt>Статус</dt><dd>{{ LABELS[obj.status] }}</dd>
+    </dl>
+  </div>
+  <div class="card">
+    <h2>Оценка объекта</h2>
+    {% if f %}
+    <dl>
+      <dt>Токсичность объекта</dt><dd><b>{{ f.toxicity|num }}</b> из 100</dd>
+      <dt>Возраст</dt><dd>{{ f.age }} дн.{% if obj.category %} (срок хранения {{ obj.category.retention_days }} дн.){% endif %}</dd>
+      <dt>Избыточность</dt><dd>
+        {% if f.redundant %}<span class="tag red">точная копия другого файла</span>{% endif %}
+        {% if f.backup %}<span class="tag yellow">резервная копия</span>{% endif %}
+        {% if f.old %}<span class="tag yellow">устаревшая версия</span>{% endif %}
+        {% if not (f.redundant or f.backup or f.old) %}нет{% endif %}</dd>
+      <dt>Актуальность</dt><dd>
+        {% if f.dark %}<span class="tag blue">тёмные данные: нет обращений больше года</span>{% endif %}
+        {% if f.expired %}<span class="tag red">истёк срок хранения</span>{% endif %}
+        {% if not (f.dark or f.expired) %}актуален{% endif %}</dd>
+      <dt>Качество</dt><dd>
+        {% for p in f.missing %}<span class="tag yellow">не заполнено: {{ p }}</span>{% endfor %}
+        {% for p in f.invalid + f.conflict %}<span class="tag red">{{ p }}</span>{% endfor %}
+        {% if not (f.missing or f.invalid or f.conflict) %}нарушений нет{% endif %}</dd>
+    </dl>
+    {% else %}<p class="muted">Объект не активен, поэтому в оценке не участвует.</p>{% endif %}
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <h2>{{ "Метаданные" if obj.id else "Данные нового объекта" }}</h2>
+    <form method="post" action="{{ url_for('object_page', oid=obj.id) if obj.id else url_for('object_page') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <fieldset {{ 'disabled' if not editable }} style="border:0; padding:0; margin:0; display:grid; gap:8px">
+        {% if not obj.path %}
+        <label>Наименование <input name="name" value="{{ obj.name }}" required></label>
+        <label>Тип (расширение) <input name="ext" value="{{ obj.ext }}" placeholder=".pdf"></label>
+        <label>Объём, байт <input name="size" value="{{ obj.size }}"></label>
+        {% endif %}
+        <label>Проект <input name="project" value="{{ obj.project }}" placeholder="P01_Школа"></label>
+        <label>Подразделение <input name="department" value="{{ obj.department }}"></label>
+        <label>Категория <select name="category_id"><option value="">— не указана —</option>
+          {% for c in categories %}<option value="{{ c.id }}" {{ 'selected' if obj.category_id == c.id }}>{{ c.name }}</option>{% endfor %}</select></label>
+        {% if can('edit') %}
+        <label>Владелец данных <select name="owner_id"><option value="">— не указан —</option>
+          {% for u in users %}<option value="{{ u.id }}" {{ 'selected' if obj.owner_id == u.id }}>{{ u.username }} ({{ ROLES[u.role] }})</option>{% endfor %}</select></label>
+        {% else %}
+        <p class="muted">Владелец данных: {{ obj.owner.username if obj.owner else current_user.username }}</p>
+        {% endif %}
+        <label>Описание <textarea name="description">{{ obj.description or "" }}</textarea></label>
+        {% if editable %}<button>{{ "Сохранить изменения" if obj.id else "Добавить объект" }}</button>{% endif %}
+      </fieldset>
+    </form>
+    {% if obj.id and (can('edit') or (can('edit_own') and obj.owner_id == current_user.id)) %}
+    <form method="post" action="{{ url_for('object_delete', oid=obj.id) }}" style="margin-top:12px"
+          onsubmit="return confirm('Удалить запись об объекте из базы данных? Файл в источнике не изменится.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="danger">Удалить запись из БД</button>
+    </form>
+    {% endif %}
+  </div>
+
+  {% if obj.id %}
+  <div class="card">
+    <h2>Заявки на архивирование и удаление</h2>
+    {% if can('request') and obj.owner_id == current_user.id %}
+    <form class="row" method="post" action="{{ url_for('object_request', oid=obj.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Действие <select name="action"><option value="archive">архивирование</option><option value="delete">удаление</option></select></label>
+      <label style="flex:1">Причина <input name="reason" placeholder="например, проект завершён"></label>
+      <button>Отправить заявку</button>
+    </form>
+    {% endif %}
+    <table>
+      {% for q in requests %}
+      <tr><td>№{{ q.id }}</td><td>{{ LABELS[q.action] }}</td><td>{{ q.reason }}</td><td>{{ LABELS[q.status] }}</td><td>{{ q.created|date }}</td></tr>
+      {% else %}<tr><td class="muted">Заявок нет.</td></tr>{% endfor %}
+    </table>
+  </div>
+  {% endif %}
+</div>
+
+{% if obj.id %}
+<br>
+<div class="card">
+  <h2>История изменений объекта (журнал)</h2>
+  <table>
+    <tr><th>Время</th><th>Пользователь</th><th>Действие</th><th>Изменения</th></tr>
+    {% for e in history %}
+    <tr><td>{{ e.time }}</td><td>{{ e.user }}</td><td>{{ e.action }}</td>
+        <td>{% for k, v in e.changes.items() %}<div>{{ k }}: «{{ v[0] }}» → «{{ v[1] }}»</div>{% endfor %}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">Изменений не было.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}
