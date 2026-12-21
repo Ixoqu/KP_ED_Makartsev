@@ -316,7 +316,7 @@ def object_request(oid):
     if obj.owner_id != current_user.id or action not in ("archive", "delete"):
         abort(403)
     if obj.status not in ("active", "archived") or (action == "archive" and obj.status != "active"):
-        raise ValueError(f"Для объекта со статусом «{obj.status}» такую заявку подать нельзя.")
+        raise ValueError(f"Для объекта со статусом «{LABELS[obj.status]}» такую заявку подать нельзя.")
     if Request.query.filter(Request.object_id == oid, Request.status.in_(["pending", "approved"])).first():
         raise ValueError("По этому объекту уже есть заявка в работе.")
     db.session.add(Request(object_id=oid, action=action, created_by_id=current_user.id,
@@ -444,8 +444,9 @@ def apply_rules():
 def request_action(rid, op):
     req = db.get_or_404(Request, rid)
     if op in ("approve", "reject"):
-        need("approve")
-        if req.status != "pending":
+        if not (can("approve") or (op == "reject" and can("execute"))):
+            abort(403)                                 # администратор может отклонить заявку, которую нельзя исполнить
+        if req.status != "pending" and (op, req.status) != ("reject", "approved"):
             raise ValueError(f"Заявка №{rid} уже рассмотрена.")
         req.status, req.approved_by_id = ("approved" if op == "approve" else "rejected"), current_user.id
         log(current_user, "Заявка подтверждена" if op == "approve" else "Заявка отклонена", f"№{rid}: {req.obj.path or req.obj.name}", req.object_id)

@@ -61,6 +61,8 @@
         <form class="inline" method="post" action="{{ url_for('request_action', rid=q.id, op='execute') }}"
               onsubmit="return confirm('Исполнить заявку №{{ q.id }} ({{ LABELS[q.action] }})?')">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="{{ 'danger' if q.action == 'delete' }}">Исполнить</button></form>
+        <form class="inline" method="post" action="{{ url_for('request_action', rid=q.id, op='reject') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="light">Отклонить</button></form>
         {% endif %}
       </td></tr>
     {% else %}<tr><td colspan="9" class="muted">Заявок нет.</td></tr>{% endfor %}

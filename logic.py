@@ -297,10 +297,30 @@ def snapshot(objects=None, now=None, note=""):
 
 
 # ---------------- Жизненный цикл: архив, безопасное удаление, заявки ----------------
+def read_unchanged(obj):
+    """Содержимое файла, если он не менялся после инвентаризации. Иначе операция отменяется:
+    решение об удалении или архивировании принималось для другого содержимого."""
+    path = source_dir() / obj.path
+    if not path.exists():
+        raise ValueError(f"Файла «{obj.name}» уже нет в источнике. Проведите инвентаризацию.")
+    data, _ = read_keep_atime(path)
+    if hashlib.sha256(data).hexdigest() != obj.sha256:
+        raise ValueError(f"Файл «{obj.name}» изменился после инвентаризации, операция отменена. "
+                         "Проведите инвентаризацию и проверьте файл снова.")
+    return data
+
+
+def twin_on_disk(obj, data):
+    """Есть ли на диске другой файл с точно таким же содержимым (сами файлы сравниваются побайтно)."""
+    twins = DataObject.query.filter(DataObject.sha256 == obj.sha256, DataObject.id != obj.id,
+                                    DataObject.status == "active", DataObject.path.isnot(None))
+    paths = [source_dir() / o.path for o in twins]
+    return any(path.exists() and read_keep_atime(path)[0] == data for path in paths)
+
+
 def archive(obj, user):
     """Перевод в архив: файл сжимается, шифруется, сохраняется в архив и удаляется из источника."""
-    path = source_dir() / obj.path
-    data, _ = read_keep_atime(path)
+    path, data = source_dir() / obj.path, read_unchanged(obj)
     (INSTANCE / "archive").mkdir(exist_ok=True)
     (INSTANCE / "archive" / f"{obj.id}.bin").write_bytes(fernet.encrypt(zlib.compress(data)))
     path.unlink()
@@ -308,9 +328,14 @@ def archive(obj, user):
     log(user, "Перевод в архив", obj.path, obj.id, {"статус": ["active", "archived"]})
 
 
-def secure_delete(obj, user):
-    """Безопасное удаление: содержимое перезаписывается случайными байтами, затем файл удаляется."""
-    path = source_dir() / obj.path if obj.status == "active" else INSTANCE / "archive" / f"{obj.id}.bin"
+def secure_delete(obj, user, duplicate=False):
+    """Безопасное удаление: проверка содержимого, перезапись файла случайными байтами, затем удаление."""
+    if obj.status == "archived":
+        path = INSTANCE / "archive" / f"{obj.id}.bin"
+    else:
+        path, data = source_dir() / obj.path, read_unchanged(obj)
+        if duplicate and not twin_on_disk(obj, data):
+            raise ValueError(f"Других копий «{obj.name}» на диске не осталось. Удаление отменено, чтобы не потерять данные.")
     if path.exists():
         path.write_bytes(os.urandom(path.stat().st_size))
         path.unlink()
@@ -324,17 +349,14 @@ def execute(req, user):
     if req.status != "approved":
         raise ValueError(f"Заявка №{req.id} ещё не подтверждена дата-стюардом.")
     if obj.status not in ("active", "archived") or (req.action == "archive" and obj.status != "active"):
-        raise ValueError(f"Объект «{obj.name}» уже обработан (статус: {obj.status}).")
-    if req.reason.startswith("Точная копия") and not DataObject.query.filter(
-            DataObject.sha256 == obj.sha256, DataObject.id != obj.id, DataObject.status == "active").first():
-        raise ValueError(f"Других копий «{obj.name}» не осталось — удаление отменено, чтобы не потерять данные.")
+        raise ValueError(f"Объект «{obj.name}» уже удалён, в архиве или отсутствует в источнике. Отклоните заявку №{req.id}.")
     if obj.path is None:                              # запись без файла: меняется только статус
         log(user, "Исполнение заявки", obj.name, obj.id, {"статус": [obj.status, req.action]})
         obj.status = "archived" if req.action == "archive" else "deleted"
     elif req.action == "archive":
         archive(obj, user)
     else:
-        secure_delete(obj, user)
+        secure_delete(obj, user, duplicate=req.reason.startswith("Точная копия"))
     req.status, req.done_by_id = "done", user.id
 
 
@@ -348,7 +370,7 @@ def apply_rules(user):
             try:
                 archive(o, user)
                 archived += 1
-            except OSError:                           # файл недоступен — объект пропускается
+            except (OSError, ValueError):             # файл недоступен или изменился — объект пропускается
                 errors += 1
         elif not Request.query.filter(Request.object_id == o.id, Request.status.in_(["pending", "approved"])).first():
             db.session.add(Request(object_id=o.id, action="delete", created_by_id=getattr(user, "id", None),
