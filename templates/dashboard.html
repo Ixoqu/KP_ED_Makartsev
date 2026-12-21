@@ -50,8 +50,8 @@
 </div>
 <br>
 <div class="grid two">
-  <div class="card"><h2>Динамика индекса и токсичности групп, %</h2><div class="chart"><canvas id="dynamics"></canvas></div></div>
-  <div class="card"><h2>Динамика объёма хранилища, МБ</h2><div class="chart"><canvas id="volume"></canvas></div></div>
+  <div class="card"><h2>Динамика индекса и токсичности групп, %{{ ' (всё хранилище)' if current_user.role == 'owner' }}</h2><div class="chart"><canvas id="dynamics"></canvas></div></div>
+  <div class="card"><h2>Динамика объёма хранилища, МБ{{ ' (всё хранилище)' if current_user.role == 'owner' }}</h2><div class="chart"><canvas id="volume"></canvas></div></div>
   {% for title, data in charts %}
   <div class="card"><h2>{{ title }}</h2><div class="chart"><canvas id="chart{{ loop.index }}"></canvas></div></div>
   {% endfor %}

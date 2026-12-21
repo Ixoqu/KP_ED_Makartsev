@@ -265,17 +265,19 @@ def problems(o):
     return missing, invalid, conflict
 
 
-def analyze(objects, now=None):
-    """Точные копии, версии, тёмные данные, качество, метрики четырёх групп и интегральный индекс."""
+def analyze(objects, now=None, storage=None):
+    """Точные копии, версии, тёмные данные, качество, метрики четырёх групп и интегральный индекс.
+    Если objects — данные одного владельца, в storage передаются все объекты: дубликат может лежать в чужом проекте."""
     now = now or datetime.now()
     active = [o for o in objects if o.status == "active"]
+    storage = [o for o in storage if o.status == "active"] if storage else active
     # 1. Полные дубликаты: одинаковый SHA-256; эталон — не копия и самый ранний по дате изменения
-    by_hash = defaultdict(list)
-    for o in active:
-        if o.sha256 and o.size:
+    by_hash, own = defaultdict(list), {o.sha256 for o in active}
+    for o in storage:
+        if o.sha256 in own and o.size:
             by_hash[o.sha256].append(o)
     dups = [sorted(g, key=lambda o: (is_copy(o), o.modified or now, o.path or ""))
-            for g in by_hash.values() if len(g) > 1]
+            for sha, g in by_hash.items() if sha and len(g) > 1]
     redundant = {o.id for g in dups for o in g[1:]}
     # 2. Устаревшие версии (вместе со своими точными копиями)
     versions = find_versions(active, now)
@@ -303,7 +305,7 @@ def analyze(objects, now=None):
     year_ago = sum(o.size for o in active if o.created and o.created <= now - timedelta(days=365))
     ages = [f["age"] for f in flags.values()]
     m = {"total": total, "count": len(active), "growth": (total - year_ago) / year_ago if year_ago else 0,
-         "dup": volume_share(lambda f: f["redundant"]), "dup_count": len(redundant),
+         "dup": volume_share(lambda f: f["redundant"]), "dup_count": sum(1 for f in flags.values() if f["redundant"]),
          "copies": volume_share(lambda f: f["backup"] or f["old"]),
          "k_comp": sum(o.size for o in files) / sum(o.packed for o in files) if files else 1,
          "dark": volume_share(lambda f: f["dark"]), "expired": volume_share(lambda f: f["expired"]),
@@ -315,7 +317,7 @@ def analyze(objects, now=None):
            "Q": (m["missing"] + m["invalid"] + m["conflict"]) / 3,
            "V": min(1, max(0, m["growth"]) / 0.5)}
     index = round(100 * (1 - sum(WEIGHTS[g] * tox[g] for g in tox)), 1)
-    biggest = max((o.size for o in active), default=0) or 1
+    biggest = max((o.size for o in storage), default=0) or 1
     for o in active:                                  # токсичность отдельного объекта — для сортировки
         f = flags[o.id]
         r = 1 if f["redundant"] else 0.5 if f["backup"] or f["old"] else 0

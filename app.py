@@ -50,6 +50,11 @@ def visible():
     return DataObject.query.filter_by(owner_id=current_user.id) if current_user.role == "owner" else DataObject.query
 
 
+def analyze_visible():
+    """Оценка объектов, доступных пользователю. Дубликаты ищутся по всему хранилищу."""
+    return logic.analyze(visible().all(), storage=DataObject.query.all() if current_user.role == "owner" else None)
+
+
 def number(field, label, cast=int, low=0, high=10 ** 12):
     """Число из формы с понятным сообщением об ошибке ввода."""
     try:
@@ -167,7 +172,7 @@ def logout():
 # ---------------- Дашборд и отчёт ----------------
 @app.route("/")
 def dashboard():
-    result = logic.analyze(visible().all())
+    result = analyze_visible()
     history = {row["date"]: row for row in nosql.table("metrics").all()}   # последнее значение за день
     charts = [("Объём по категориям, МБ", sum_by(result["active"], lambda o: o.category.name if o.category else "Без категории")),
               ("Объём по типам файлов, МБ", sum_by(result["active"], lambda o: o.ext or "без расширения")),
@@ -188,7 +193,7 @@ def sum_by(objects, key):
 @app.route("/report.csv")
 def report():
     need("report")
-    r = logic.analyze(visible().all())
+    r = analyze_visible()
     out = io.StringIO()
     w = csv.writer(out, delimiter=";")
     w.writerow(["Отчёт об экологичности данных", datetime.now().strftime("%d.%m.%Y %H:%M")])
@@ -252,7 +257,7 @@ def objects():
     if text:                                           # поиск по названию, пути, проекту, подразделению, описанию, хешу
         rows = [o for o in rows if text in " ".join([o.path or o.name, o.project or "", o.department or "",
                                                      o.description or "", o.sha256 or "", o.md5 or ""]).lower()]
-    flags = logic.analyze(visible().all())["flags"]
+    flags = analyze_visible()["flags"]
     keys = {"name": lambda o: (o.path or o.name).lower(), "size": lambda o: o.size,
             "modified": lambda o: o.modified or datetime.min, "accessed": lambda o: o.accessed or datetime.min,
             "toxicity": lambda o: flags.get(o.id, {}).get("toxicity", 0)}
@@ -293,7 +298,7 @@ def object_page(oid=None):
         log(current_user, "Изменение объекта" if oid else "Добавление объекта", obj.path or obj.name, obj.id, changes)
         flash("Изменения сохранены." if oid else "Объект добавлен.", "ok")
         return redirect(url_for("object_page", oid=obj.id))
-    result = logic.analyze(visible().all()) if oid else {"flags": {}}
+    result = analyze_visible() if oid else {"flags": {}}
     history = nosql.table("journal").search(lambda e: e.get("obj_id") == oid) if oid else []
     return render_template("object.html", obj=obj, f=result["flags"].get(obj.id), editable=editable,
                            history=history[::-1], categories=Category.query.all(), users=User.query.all(),
@@ -368,7 +373,7 @@ def upload():
 # ---------------- Анализ: избыточность и качество ----------------
 @app.route("/analysis")
 def analysis():
-    r = logic.analyze(visible().all())
+    r = analyze_visible()
     candidates, seen = [], set()
     for key, reason in (("redundant", "точная копия"), ("expired", "истёк срок хранения"), ("old", "устаревшая версия"),
                         ("dark", "тёмные данные")):
@@ -544,7 +549,7 @@ def costs():
         log(current_user, "Удельные показатели стоимости", ", ".join(f"{k}={v}" for k, v in values.items()))
         flash("Удельные показатели сохранены.", "ok")
         return redirect(url_for("costs"))
-    r = logic.analyze(visible().all())
+    r = analyze_visible()
     backups = sum(b.stored for b in Backup.query) if current_user.role != "owner" else 0
     parts = logic.cost_parts(r, visible().filter_by(status="archived").all(), backups)
     total = {key: sum(p[key] for p in parts) for key in ("size", "rub", "kwh")}

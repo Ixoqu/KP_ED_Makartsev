@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Анализ{% endblock %}
 {% block content %}
+{% macro link(o) %}{% if current_user.role == 'owner' and o.owner_id != current_user.id %}файл другого владельца
+  {%- else %}<a href="{{ url_for('object_page', oid=o.id) }}">{{ o.path or o.name }}</a>{% endif %}{% endmacro %}
 <h1>Анализ избыточности и качества</h1>
 
 <div class="stats">
@@ -40,7 +42,7 @@
   <p class="muted">Первым указан эталон, который остаётся. Остальные файлы — лишние копии с тем же содержимым.</p>
   <table>
     {% for g in r.dups %}
-    <tr class="sub"><td colspan="2"><b>Эталон:</b> <a href="{{ url_for('object_page', oid=g[0].id) }}">{{ g[0].path or g[0].name }}</a>
+    <tr class="sub"><td colspan="2"><b>Эталон:</b> {{ link(g[0]) }}
         · {{ g[0].size|size }} · копий {{ g|length - 1 }}</td>
       <td class="n">{% if g[1:]|rejectattr('id', 'in', open_requests)|list %}
         {% if can('confirm') %}<form class="inline" method="post" action="{{ url_for('confirm_duplicates') }}">
@@ -48,7 +50,7 @@
           <button>Подтвердить дубликаты</button></form>{% endif %}
         {% else %}<span class="tag green">заявки на удаление созданы</span>{% endif %}</td></tr>
     {% for o in g[1:] %}
-    <tr><td>копия: <a href="{{ url_for('object_page', oid=o.id) }}">{{ o.path or o.name }}</a></td><td class="n">{{ o.size|size }}</td><td></td></tr>
+    <tr><td>копия: {{ link(o) }}</td><td class="n">{{ o.size|size }}</td><td></td></tr>
     {% endfor %}
     {% else %}<tr><td class="muted">Полных дубликатов нет.</td></tr>{% endfor %}
   </table>
