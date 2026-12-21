@@ -47,8 +47,8 @@
   <table>
     <tr><th>№</th><th>Объект</th><th>Действие</th><th>Причина</th><th>Статус</th><th>Создана</th><th>Подтвердил</th><th>Исполнил</th><th></th></tr>
     {% for q in requests %}
-    <tr><td>{{ q.id }}</td><td><a href="{{ url_for('object_page', oid=q.object_id) }}">{{ q.obj.path or q.obj.name }}</a></td>
-      <td>{{ LABELS[q.action] }}</td><td>{{ q.reason }}</td><td>{{ LABELS[q.status] }}</td>
+    <tr><td>{{ q.id }}</td><td class="wrap"><a href="{{ url_for('object_page', oid=q.object_id) }}">{{ q.obj.path or q.obj.name }}</a></td>
+      <td>{{ LABELS[q.action] }}</td><td class="wrap">{{ q.reason }}</td><td>{{ LABELS[q.status] }}</td>
       <td>{{ q.created|date }}<br><span class="muted">{{ q.created_by.username if q.created_by else "система" }}</span></td>
       <td>{{ q.approved_by.username if q.approved_by else "" }}</td><td>{{ q.done_by.username if q.done_by else "" }}</td>
       <td style="white-space:nowrap">

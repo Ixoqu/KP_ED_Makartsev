@@ -379,7 +379,7 @@ def confirm_duplicates():
             created += 1
     db.session.commit()
     log(current_user, "Подтверждение дубликатов", f"эталон {group[0].path}, копий к удалению: {created}")
-    flash(f"Дубликаты подтверждены: {created} заявок на удаление переданы администратору.", "ok")
+    flash(f"Дубликаты подтверждены. Заявок на удаление передано администратору: {created}.", "ok")
     return redirect(url_for("analysis"))
 
 
@@ -389,7 +389,7 @@ def quality_check():
     r = logic.snapshot(note="проверка качества")
     bad = sum(1 for f in r["flags"].values() if f["missing"] or f["invalid"] or f["conflict"])
     log(current_user, "Проверка качества и верификация", f"объектов: {len(r['active'])}, с нарушениями: {bad}")
-    flash(f"Проверка качества выполнена: нарушения у {bad} объектов из {len(r['active'])}.", "ok")
+    flash(f"Проверка качества выполнена. Объектов с нарушениями: {bad} из {len(r['active'])}.", "ok")
     return redirect(url_for("analysis") + "#quality")
 
 
@@ -426,7 +426,7 @@ def save_category():
 @app.post("/classify")
 def classify():
     need("rules")
-    flash(f"Правила классификации применены к {logic.reclassify(current_user)} объектам.", "ok")
+    flash(f"Правила классификации применены. Обработано объектов: {logic.reclassify(current_user)}.", "ok")
     return redirect(url_for("lifecycle"))
 
 

@@ -90,7 +90,8 @@
     {% endif %}
     <table>
       {% for q in requests %}
-      <tr><td>№{{ q.id }}</td><td>{{ LABELS[q.action] }}</td><td>{{ q.reason }}</td><td>{{ LABELS[q.status] }}</td><td>{{ q.created|date }}</td></tr>
+      <tr><td>№{{ q.id }}</td><td>{{ LABELS[q.action] }}<br><span class="muted">{{ q.created|date }}</span></td>
+          <td>{{ q.reason }}</td><td>{{ LABELS[q.status] }}</td></tr>
       {% else %}<tr><td class="muted">Заявок нет.</td></tr>{% endfor %}
     </table>
   </div>

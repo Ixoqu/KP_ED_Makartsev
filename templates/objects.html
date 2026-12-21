@@ -62,7 +62,7 @@
         <th>Изменён</th><th>Обращение</th><th class="n">Токсичность</th><th>Признаки</th><th>Статус</th></tr>
     {% for o in rows %}{% set f = flags.get(o.id) %}
     <tr>
-      <td><a href="{{ url_for('object_page', oid=o.id) }}">{{ o.name }}</a><br>
+      <td class="wrap"><a href="{{ url_for('object_page', oid=o.id) }}">{{ o.name }}</a><br>
           <span class="muted">{{ o.path or 'запись без файла' }}</span></td>
       <td>{{ o.ext }}</td><td class="n">{{ o.size|size }}</td>
       <td>{{ o.owner.username if o.owner else '—' }}</td><td>{{ o.category.name if o.category else '—' }}</td>

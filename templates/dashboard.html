@@ -21,7 +21,7 @@
     <table>
       <tr><th>Группа</th><th class="n">Вес</th><th class="n">Токсичность</th><th></th></tr>
       {% for g, name in GROUPS.items() %}
-      <tr><td>{{ name }}</td><td class="n">{{ WEIGHTS[g] }}</td><td class="n">{{ r.tox[g]|pct }}</td>
+      <tr><td>{{ name }}</td><td class="n">{{ WEIGHTS[g]|num }}</td><td class="n">{{ r.tox[g]|pct }}</td>
           <td><div class="bar"><i style="width: {{ 100 * r.tox[g] }}%"></i></div></td></tr>
       {% endfor %}
     </table>

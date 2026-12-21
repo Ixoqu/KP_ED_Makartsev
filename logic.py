@@ -392,7 +392,7 @@ def create_backup(kind, user):
     (folder / "manifest.json").write_text(json.dumps(entries, ensure_ascii=False), "utf-8")
     backup.files, backup.size = len(entries), sum(e["size"] for e in entries)
     db.session.commit()
-    log(user, "Резервное копирование", f"копия №{backup.id} ({kind}): файлов {backup.files}, записано {backup.stored} Б")
+    log(user, "Резервное копирование", f"копия №{backup.id} ({'полная' if kind == 'full' else 'инкрементальная'}): файлов {backup.files}, записано {backup.stored} Б")
     return backup
 
 
