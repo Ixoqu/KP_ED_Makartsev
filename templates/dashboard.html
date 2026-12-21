@@ -65,14 +65,15 @@
     <tr class="sub"><td>Текущее состояние</td><td></td><td></td><td></td><td></td><td class="n">{{ r.index|num }}</td></tr>
     {% for rec in recs %}
     <tr><td>{{ rec.title }}</td><td class="n">{{ rec.count }}</td>
-        <td class="n">{{ rec.freed|size }} ({{ (rec.freed / m.total if m.total else 0)|pct }})</td>
+        <td class="n">{{ rec.freed|size }} ({{ (rec.freed / m.total if m.total else 0)|pct }})
+          {% if rec.packed %}<br><span class="muted">в архиве займёт {{ rec.packed|size }}</span>{% endif %}</td>
         <td class="n">{{ rec.rub|num }}</td><td class="n">{{ rec.kwh|num }}</td><td class="n"><b>{{ rec.index|num }}</b></td></tr>
     {% else %}
     <tr><td colspan="6" class="muted">Проблем не найдено — рекомендаций нет.</td></tr>
     {% endfor %}
   </table>
-  <p class="muted">Стоимость и энергия считаются по удельным показателям со страницы «Стоимость» и пропорциональны
-    объёму, поэтому их снижение в процентах равно доле высвобождаемого объёма.</p>
+  <p class="muted">Стоимость и энергия считаются по удельным показателям со страницы «Стоимость». Архив тоже занимает место
+    и стоит денег, поэтому экономия от архивирования указана за вычетом расходов на архив.</p>
 </div>
 
 <script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>

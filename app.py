@@ -197,9 +197,9 @@ def report():
     for key, value in r["metrics"].items():
         w.writerow([key, round(value, 4)])
     w.writerow([])
-    w.writerow(["Рекомендация", "Объектов", "Высвобождается, Б", "Экономия, руб./год", "Индекс после"])
+    w.writerow(["Рекомендация", "Объектов", "Высвобождается, Б", "Займёт в архиве, Б", "Экономия, руб./год", "Индекс после"])
     for rec in logic.recommendations(r):
-        w.writerow([rec["title"], rec["count"], rec["freed"], round(rec["rub"], 4), rec["index"]])
+        w.writerow([rec["title"], rec["count"], rec["freed"], rec["packed"], round(rec["rub"], 4), rec["index"]])
     w.writerow([])
     w.writerow(["Путь", "Тип", "Размер, Б", "Категория", "Владелец", "Изменён", "Обращение", "Токсичность", "Признаки"])
     for o in r["active"]:
@@ -327,6 +327,20 @@ def object_request(oid):
     return redirect(url_for("object_page", oid=oid))
 
 
+@app.post("/objects/<int:oid>/unarchive")
+def object_unarchive(oid):
+    need("execute")
+    obj = db.get_or_404(DataObject, oid)
+    if obj.status != "archived":
+        raise ValueError(f"Объект «{obj.name}» не в архиве.")
+    logic.unarchive(obj, current_user)
+    db.session.commit()
+    expired = obj.category and (datetime.now() - obj.modified).days > obj.category.retention_days
+    flash("Объект возвращён из архива." + (" Срок хранения у него истёк: чтобы он не ушёл в архив снова, увеличьте срок "
+                                           "категории или смените категорию." if expired else ""), "ok")
+    return redirect(url_for("object_page", oid=oid))
+
+
 @app.post("/scan")
 def scan():
     need("scan")
@@ -351,18 +365,18 @@ def upload():
 def analysis():
     r = logic.analyze(visible().all())
     candidates, seen = [], set()
-    for key, reason, action in (("redundant", "точная копия", "удаление"), ("expired", "истёк срок хранения", None),
-                                ("old", "устаревшая версия", "архив"), ("dark", "тёмные данные", "архив")):
+    for key, reason in (("redundant", "точная копия"), ("expired", "истёк срок хранения"), ("old", "устаревшая версия"),
+                        ("dark", "тёмные данные")):
         for o in r["active"]:
             if r["flags"][o.id][key] and o.id not in seen:
                 seen.add(o.id)
-                act = action or ("архив" if o.category.action == "archive" else "удаление")
-                candidates.append((o, reason, act))
+                candidates.append((o, reason, "архив" if logic.to_archive(o, key) else "удаление"))
     open_requests = {q.object_id for q in Request.query.filter(Request.status.in_(["pending", "approved"]))}
     bad = [o for o in r["active"] if any(r["flags"][o.id][k] for k in ("missing", "invalid", "conflict"))]
     dark = [o for o in r["active"] if r["flags"][o.id]["dark"]]
     return render_template("analysis.html", r=r, candidates=candidates, bad=bad, dark=dark, open_requests=open_requests,
-                           freed=sum(o.size for o, _, _ in candidates))
+                           freed=sum(o.size for o, _, _ in candidates),
+                           packed=logic.packed_size(o for o, _, action in candidates if action == "архив"))
 
 
 @app.post("/duplicates/confirm")
@@ -498,7 +512,7 @@ def costs():
     if request.method == "POST":
         need("costs")
         values = {"price": number("price", "Цена хранения", float), "power": number("power", "Мощность", float),
-                  "pue": number("pue", "PUE", float, low=1)}
+                  "price_cold": number("price_cold", "Цена архива и копий", float), "pue": number("pue", "PUE", float, low=1)}
         for key, value in values.items():
             db.session.merge(Setting(key=key, value=str(value)))
         db.session.commit()
@@ -506,8 +520,11 @@ def costs():
         flash("Удельные показатели сохранены.", "ok")
         return redirect(url_for("costs"))
     r = logic.analyze(visible().all())
-    rates = {k: logic.setting(k, d) for k, d in (("price", 2.376), ("power", 0.5), ("pue", 1.56))}
-    return render_template("costs.html", r=r, parts=logic.cost_parts(r), total=logic.costs(r["metrics"]["total"]), rates=rates)
+    backups = sum(b.stored for b in Backup.query) if current_user.role != "owner" else 0
+    parts = logic.cost_parts(r, visible().filter_by(status="archived").all(), backups)
+    total = {key: sum(p[key] for p in parts) for key in ("size", "rub", "kwh")}
+    rates = {key: logic.setting(key, default) for key, default in logic.RATES.items()}
+    return render_template("costs.html", r=r, parts=parts, total=total, rates=rates)
 
 
 # ---------------- Пользователи (только администратор) ----------------

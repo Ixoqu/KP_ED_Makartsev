@@ -20,6 +20,7 @@
         <td class="n">{{ group.list|map(attribute='0.size')|sum|size }}</td></tr>
     {% else %}<tr><td colspan="3" class="muted">Кандидатов нет.</td></tr>{% endfor %}
   </table>
+  <p class="muted">Объекты с действием «архив» уйдут из хранилища, но после сжатия займут в архиве {{ packed|size }}.</p>
   {% if candidates %}
   <details><summary>Показать все объекты</summary>
   <table>

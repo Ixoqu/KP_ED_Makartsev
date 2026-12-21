@@ -1,4 +1,5 @@
 """Логика системы: инвентаризация, дедупликация, метрики токсичности, жизненный цикл, резервные копии."""
+import base64
 import hashlib
 import json
 import os
@@ -45,6 +46,16 @@ def read_keep_atime(path):
     except OSError:
         pass
     return data, st
+
+
+def pack(data):
+    """Сжатие и шифрование для архива и резервных копий. Fernet выдаёт текст Base64, который длиннее данных
+    на треть, поэтому на диск записывается двоичный вид."""
+    return base64.urlsafe_b64decode(fernet.encrypt(zlib.compress(data)))
+
+
+def unpack(blob):
+    return zlib.decompress(fernet.decrypt(base64.urlsafe_b64encode(blob)))
 
 
 # ---------------- Подключение источника и инвентаризация ----------------
@@ -251,38 +262,58 @@ def analyze(objects, now=None):
     return dict(active=active, flags=flags, dups=dups, versions=versions, metrics=m, tox=tox, index=index, grade=grade)
 
 
-def costs(size):
-    """Стоимость хранения (₽/год) и энергопотребление (кВт·ч/год) по удельным показателям из настроек."""
-    price, power, pue = (float(setting(k, d)) for k, d in (("price", 2.376), ("power", 0.5), ("pue", 1.56)))
+RATES = {"price": 2.376, "price_cold": 1.2672, "power": 0.5, "pue": 1.56}   # значения по умолчанию, источники — README
+
+
+def costs(size, price="price"):
+    """Стоимость хранения (₽/год) и энергопотребление (кВт·ч/год) по удельным показателям из настроек.
+    price="price_cold" — цена для архива и резервных копий."""
+    price, power, pue = (float(setting(key, RATES[key])) for key in (price, "power", "pue"))
     return {"rub": size / GIB * price * 12, "kwh": size / GIB / 1024 * power * 8760 / 1000 * pue}
 
 
-def cost_parts(result):
-    """Какая часть объёма, стоимости и энергии приходится на избыточные и неактуальные данные."""
+def packed_size(objects):
+    """Сколько места займут объекты в архиве: объём после сжатия."""
+    return sum(o.packed or o.size for o in objects)
+
+
+def cost_parts(result, archived=(), backups=0):
+    """Какая часть объёма, стоимости и энергии приходится на избыточные и неактуальные данные, архив и копии."""
     names = ["Избыточные: копии и устаревшие версии", "Неактуальные: тёмные и с истёкшим сроком", "Остальные данные"]
     sizes = [0, 0, 0]
     for o in result["active"]:
         f = result["flags"][o.id]
         sizes[0 if f["redundant"] or f["backup"] or f["old"] else 1 if f["dark"] or f["expired"] else 2] += o.size
-    return [dict(name=name, size=size, **costs(size)) for name, size in zip(names, sizes)]
+    parts = [dict(name=name, size=size, **costs(size)) for name, size in zip(names, sizes)]
+    return parts + [dict(name=name, size=size, **costs(size, "price_cold")) for name, size in
+                    (("Архив (после сжатия)", packed_size(archived)), ("Резервные копии", backups)) if size]
+
+
+def to_archive(o, reason):
+    """Куда уходит объект: дубликаты — на удаление, просроченные — по правилу категории, остальные — в архив."""
+    return reason in ("old", "dark") or (reason == "expired" and o.category.action == "archive")
 
 
 def recommendations(result, now=None):
-    """Меры с прогнозом эффекта; каждая оценивается при условии, что предыдущие уже выполнены."""
+    """Меры с прогнозом эффекта; каждая оценивается при условии, что предыдущие уже выполнены.
+    Экономия от архивирования считается за вычетом места и стоимости архива."""
     flags, active, removed, rows = result["flags"], result["active"], set(), []
     steps = [("Удалить избыточные точные копии", "redundant"), ("Применить правила хранения к данным с истёкшим сроком",
              "expired"), ("Перевести в архив устаревшие версии", "old"), ("Перевести в архив тёмные данные", "dark")]
     for title, key in steps:
-        ids = {o.id for o in active if o.id not in removed and flags[o.id][key]}
-        if ids:
-            removed |= ids
+        group = [o for o in active if o.id not in removed and flags[o.id][key]]
+        if group:
+            removed |= {o.id for o in group}
             after = analyze([o for o in active if o.id not in removed], now)
-            freed = sum(o.size for o in active if o.id in ids)
-            rows.append(dict(title=title, count=len(ids), freed=freed, index=after["index"], **costs(freed)))
+            freed = sum(o.size for o in group)
+            packed = packed_size(o for o in group if to_archive(o, key))
+            saved, spent = costs(freed), costs(packed, "price_cold")
+            rows.append(dict(title=title, count=len(group), freed=freed, packed=packed, index=after["index"],
+                             **{k: max(0, saved[k] - spent[k]) for k in saved}))
     rest = analyze([o for o in active if o.id not in removed], now)
     bad = [o for o in rest["active"] if any(rest["flags"][o.id][k] for k in ("missing", "invalid", "conflict"))]
     if bad:
-        rows.append(dict(title="Заполнить метаданные и устранить нарушения качества", count=len(bad), freed=0,
+        rows.append(dict(title="Заполнить метаданные и устранить нарушения качества", count=len(bad), freed=0, packed=0,
                          index=round(rest["index"] + 100 * WEIGHTS["Q"] * rest["tox"]["Q"], 1), rub=0, kwh=0))
     return rows
 
@@ -322,10 +353,34 @@ def archive(obj, user):
     """Перевод в архив: файл сжимается, шифруется, сохраняется в архив и удаляется из источника."""
     path, data = source_dir() / obj.path, read_unchanged(obj)
     (INSTANCE / "archive").mkdir(exist_ok=True)
-    (INSTANCE / "archive" / f"{obj.id}.bin").write_bytes(fernet.encrypt(zlib.compress(data)))
+    blob = INSTANCE / "archive" / f"{obj.id}.bin"
+    blob.write_bytes(pack(data))
+    if unpack(blob.read_bytes()) != data:             # исходный файл удаляется, только если архив читается
+        raise ValueError(f"Не удалось записать архив «{obj.name}». Файл оставлен в источнике.")
     path.unlink()
     obj.status = "archived"
     log(user, "Перевод в архив", obj.path, obj.id, {"статус": ["active", "archived"]})
+
+
+def unarchive(obj, user):
+    """Возврат из архива: файл расшифровывается, сверяется по SHA-256 и записывается на прежнее место."""
+    if obj.path:
+        blob, path = INSTANCE / "archive" / f"{obj.id}.bin", source_dir() / obj.path
+        if path.exists():
+            raise ValueError(f"В источнике уже есть файл «{obj.path}». Возврат отменён, чтобы его не перезаписать.")
+        try:
+            data = unpack(blob.read_bytes())
+        except Exception:
+            data = b""
+        if hashlib.sha256(data).hexdigest() != obj.sha256:
+            raise ValueError(f"Архивный файл «{obj.name}» повреждён или отсутствует. Восстановите его из резервной копии.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        obj.accessed = datetime.now()                 # дата изменения прежняя, дата обращения — сейчас
+        os.utime(path, (obj.accessed.timestamp(), obj.modified.timestamp()))
+        blob.unlink()
+    obj.status = "active"
+    log(user, "Возврат из архива", obj.path or obj.name, obj.id, {"статус": ["archived", "active"]})
 
 
 def secure_delete(obj, user, duplicate=False):
@@ -369,6 +424,7 @@ def apply_rules(user):
         if o.category.action == "archive":
             try:
                 archive(o, user)
+                db.session.commit()                   # статус сохраняется сразу после переноса каждого файла
                 archived += 1
             except (OSError, ValueError):             # файл недоступен или изменился — объект пропускается
                 errors += 1
@@ -406,7 +462,7 @@ def create_backup(kind, user):
         data, _ = read_keep_atime(path)
         sha = hashlib.sha256(data).hexdigest()
         if sha not in stored_in:                     # содержимого ещё нет в копиях — пишем сжатым и зашифрованным
-            blob = fernet.encrypt(zlib.compress(data))
+            blob = pack(data)
             (folder / sha).write_bytes(blob)
             backup.stored += len(blob)
             stored_in[sha] = backup.id
@@ -419,7 +475,7 @@ def create_backup(kind, user):
 
 
 def read_block(entry):
-    data = zlib.decompress(fernet.decrypt((INSTANCE / "backups" / str(entry["in"]) / entry["sha256"]).read_bytes()))
+    data = unpack((INSTANCE / "backups" / str(entry["in"]) / entry["sha256"]).read_bytes())
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
         raise ValueError("контрольная сумма не совпала")
     return data

@@ -4,7 +4,7 @@
 <h1>Стоимость и энергопотребление хранения</h1>
 
 <div class="stats">
-  <div class="stat"><span>Объём активных данных</span><b>{{ r.metrics.total|size }}</b></div>
+  <div class="stat"><span>Объём хранения</span><b>{{ total.size|size }}</b><span>активные данные: {{ r.metrics.total|size }}</span></div>
   <div class="stat"><span>Стоимость хранения</span><b>{{ total.rub|num }} ₽</b><span>в год</span></div>
   <div class="stat"><span>Энергопотребление</span><b>{{ total.kwh|num }}</b><span>кВт·ч в год</span></div>
 </div>
@@ -16,6 +16,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <fieldset {{ 'disabled' if not can('costs') }} style="border:0; padding:0; margin:0; display:grid; gap:8px">
         <label>Цена хранения, ₽ за 1 ГБ в месяц <input name="price" value="{{ rates.price }}"></label>
+        <label>Цена архива и резервных копий, ₽ за 1 ГБ в месяц <input name="price_cold" value="{{ rates.price_cold }}"></label>
         <label>Мощность накопителей, Вт на 1 ТБ <input name="power" value="{{ rates.power }}"></label>
         <label>PUE центра обработки данных (не меньше 1) <input name="pue" value="{{ rates.pue }}"></label>
         {% if can('costs') %}<button>Сохранить</button>{% endif %}
@@ -23,14 +24,14 @@
     </form>
     <p class="muted">Стоимость = объём (ГБ) × цена × 12 месяцев.<br>
       Энергия = объём (ТБ) × мощность (Вт/ТБ) × 8760 ч / 1000 × PUE.<br>
-      Значения по умолчанию: 2,376 ₽/ГБ в месяц — стандартное хранилище Yandex Object Storage;
+      Значения по умолчанию: 2,376 и 1,2672 ₽/ГБ в месяц — стандартное и холодное хранилище Yandex Object Storage;
       0,5 Вт/ТБ — жёсткий диск Seagate Exos X20; PUE 1,56 — среднее значение по опросу Uptime Institute 2024.</p>
   </div>
   <div class="card">
     <h2>На что расходуются деньги и энергия</h2>
     <table>
       <tr><th>Данные</th><th class="n">Объём</th><th class="n">Доля</th><th class="n">₽/год</th><th class="n">кВт·ч/год</th></tr>
-      {% for p in parts %}{% set share = p.size / r.metrics.total if r.metrics.total else 0 %}
+      {% for p in parts %}{% set share = p.size / total.size if total.size else 0 %}
       <tr><td>{{ p.name }}<div class="bar"><i style="width: {{ 100 * share }}%"></i></div></td>
         <td class="n">{{ p.size|size }}</td><td class="n">{{ share|pct }}</td><td class="n">{{ p.rub|num }}</td><td class="n">{{ p.kwh|num }}</td></tr>
       {% endfor %}

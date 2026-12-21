@@ -40,7 +40,11 @@
         {% for p in f.invalid + f.conflict %}<span class="tag red">{{ p }}</span>{% endfor %}
         {% if not (f.missing or f.invalid or f.conflict) %}нарушений нет{% endif %}</dd>
     </dl>
-    {% else %}<p class="muted">Объект не активен, поэтому в оценке не участвует.</p>{% endif %}
+    {% else %}<p class="muted">Объект не активен, поэтому в оценке не участвует.</p>
+    {% if obj.status == 'archived' and can('execute') %}
+    <form method="post" action="{{ url_for('object_unarchive', oid=obj.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Вернуть из архива</button></form>
+    {% endif %}{% endif %}
   </div>
   {% endif %}
 
