@@ -9,7 +9,7 @@ import re
 import time
 import zipfile
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
 from itertools import combinations
@@ -132,6 +132,7 @@ def reclassify(user):
     for obj in objects:
         classify(obj)
     db.session.commit()
+    compare_texts()                                   # проекты могли измениться, а версии ищутся внутри проекта
     log(user, "Классификация по правилам", f"объектов: {len(objects)}")
     return len(objects)
 
@@ -165,6 +166,7 @@ def scan(user):
         if obj.path not in seen:
             obj.status = "missing"                    # файл исчез из источника
     db.session.commit()
+    compare_texts()
     log(user, "Инвентаризация", f"{root}: файлов {len(seen)}, новых {new}, не прочитано {errors}")
     snapshot(note="инвентаризация")
     return f"Инвентаризация завершена: файлов {len(seen)}, новых {new}" + (f", не удалось прочитать {errors}." if errors else ".")
@@ -198,15 +200,32 @@ def is_copy(o):
     return bool((o.category and o.category.is_copy) or COPY_NAME.search(o.name))
 
 
-SHINGLES = {}                                         # кэш: хеш содержимого -> множество шинглов
-
-
-def shingles(o):
+def shingles(text):
     """Множество трёхсловных шинглов текста (последовательностей из трёх слов подряд)."""
-    if o.sha256 not in SHINGLES:
-        words = re.findall(r"[^\W_]+", o.text.lower())
-        SHINGLES[o.sha256] = {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
-    return SHINGLES[o.sha256]
+    words = re.findall(r"[^\W_]+", text.lower())
+    return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
+
+
+def compare_texts():
+    """Сходство текстов внутри каждого проекта: коэффициент Жаккара, то есть доля общих шинглов у двух документов.
+    Считается один раз при инвентаризации, пары не ниже порога SIMILAR сохраняются в TinyDB."""
+    projects, rows = defaultdict(dict), []            # проект -> {хеш содержимого: шинглы}
+    for o in DataObject.query.filter_by(status="active"):
+        if o.project and o.text and o.sha256 not in projects[o.project]:
+            projects[o.project][o.sha256] = shingles(o.text)
+    for texts in projects.values():
+        holders, common = defaultdict(list), Counter()    # шингл -> где встречается; пара документов -> общих шинглов
+        for sha, words in texts.items():
+            for shingle in words:
+                for other in holders[shingle]:
+                    common[other, sha] += 1
+                holders[shingle].append(sha)
+        for (a, b), count in common.items():
+            likeness = count / (len(texts[a]) + len(texts[b]) - count)
+            if likeness >= SIMILAR:
+                rows.append({"a": a, "b": b, "likeness": likeness})
+    nosql.table("similar").truncate()
+    nosql.table("similar").insert_multiple(rows)
 
 
 def version_key(o):
@@ -218,27 +237,26 @@ def version_key(o):
 
 def find_versions(active, now):
     """Версии одного документа внутри проекта: тройки (устаревшая, новая, сходство текста).
-    Если текст есть у обоих файлов, решает его сходство: коэффициент Жаккара по трёхсловным шинглам не меньше SIMILAR.
-    Если текста нет (.dwg, .pdf и другие), сравниваются названия без номера редакции."""
+    Если текст есть у обоих файлов, решает его сходство (см. compare_texts). Если текста нет (.dwg, .pdf и другие),
+    сравниваются названия без номера редакции, сходство тогда None."""
     docs = defaultdict(dict)                          # проект -> {хеш содержимого: документ}, точные копии не повторяются
     for o in sorted(active, key=lambda o: (is_copy(o), o.path or "")):
         if o.sha256 and o.size and o.project:
             docs[o.project].setdefault(o.sha256, o)
-    versions = []
+    similar, versions = nosql.table("similar").all(), []
     for project in docs.values():
-        keys = {o.id: version_key(o) for o in project.values()}
-        for a, b in combinations(project.values(), 2):
-            (name_a, number_a), (name_b, number_b) = keys[a.id], keys[b.id]
-            if a.text and b.text:
-                sa, sb = shingles(a), shingles(b)
-                likeness = len(sa & sb) / len(sa | sb) if sa | sb else 0
-                same = likeness >= SIMILAR
-            else:
-                likeness, same = None, name_a == name_b and (number_a or number_b)
-            if same:
-                by_number = number_a and number_b and number_a != number_b     # иначе новее тот, что изменён позже
-                older, newer = sorted((a, b), key=lambda o: keys[o.id][1] if by_number else o.modified or now)
-                versions.append((older, newer, likeness))
+        names, number = defaultdict(list), {}         # название без номера редакции -> документы; документ -> номер
+        for o in project.values():
+            name, number[o.id] = version_key(o)
+            names[name].append(o)
+        pairs = [(project[row["a"]], project[row["b"]], row["likeness"]) for row in similar
+                 if row["a"] in project and row["b"] in project]
+        pairs += [(a, b, None) for group in names.values() for a, b in combinations(group, 2)
+                  if not (a.text and b.text) and (number[a.id] or number[b.id])]
+        for a, b, likeness in pairs:                  # новее редакция с большим номером, без номеров — изменённая позже
+            by_number = number[a.id] and number[b.id] and number[a.id] != number[b.id]
+            older, newer = sorted((a, b), key=lambda o: number[o.id] if by_number else o.modified or now)
+            versions.append((older, newer, likeness))
     return versions
 
 
