@@ -147,9 +147,10 @@ def scan(user):
         if not path.is_file() or path.is_symlink():
             continue
         rel = path.relative_to(root).as_posix()
+        seen.add(rel)
         try:
             meta = file_meta(path)
-        except OSError:                               # файл занят другой программой или нет прав
+        except OSError:                               # файл занят другой программой или нет прав: запись не меняется
             errors += 1
             continue
         obj = DataObject.query.filter_by(path=rel).first()
@@ -161,7 +162,6 @@ def scan(user):
         for key, value in meta.items():
             setattr(obj, key, value)
         obj.status = "active"
-        seen.add(rel)
     for obj in DataObject.query.filter(DataObject.status == "active", DataObject.path.isnot(None)):
         if obj.path not in seen:
             obj.status = "missing"                    # файл исчез из источника
