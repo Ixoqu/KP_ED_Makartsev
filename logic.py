@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import time
 import zipfile
 import zlib
 from collections import defaultdict
@@ -371,6 +372,60 @@ def snapshot(objects=None, now=None, note=""):
                                    "index": result["index"], "volume": result["metrics"]["total"],
                                    **{g: round(100 * t, 1) for g, t in result["tox"].items()}})
     return result
+
+
+# ---------------- Сравнение способов дедупликации ----------------
+BLOCK = 4096                                          # длина блока: 4 КБ
+SAMPLE = 100 * 2 ** 20                                # на большом хранилище сравнение идёт по первым 100 МБ
+GEAR = [int.from_bytes(hashlib.sha256(bytes([i])).digest()[:4], "big") for i in range(256)]   # случайное число для каждого байта
+
+
+def fixed_blocks(data):
+    """Блоки одинаковой длины."""
+    return [data[i:i + BLOCK] for i in range(0, len(data), BLOCK)]
+
+
+def content_blocks(data):
+    """Блоки переменной длины (content-defined chunking, хеш Gear). Границу задаёт само содержимое: она ставится там,
+    где старшие 12 бит скользящего хеша равны нулю, то есть в среднем раз в 4096 байт. Поэтому вставка в начале
+    файла меняет один-два блока, а не сдвигает все следующие. Длина блока ограничена: от 1 до 16 КБ."""
+    blocks, start = [], 0
+    while start < len(data):
+        h, end = 0, min(start + 4 * BLOCK, len(data))
+        for i in range(start + BLOCK // 4, end):
+            h = (h * 2 + GEAR[data[i]]) & 0xFFFFFFFF
+            if h < 2 ** 20:
+                end = i + 1
+                break
+        blocks.append(data[start:end])
+        start = end
+    return blocks
+
+
+def compare_methods(user):
+    """Сколько места занимало бы хранилище при дедупликации по целым файлам и по блокам. Результат — в TinyDB."""
+    files, total = [], 0
+    for o in DataObject.query.filter(DataObject.status == "active", DataObject.path.isnot(None)):
+        path = source_dir() / o.path
+        if path.exists() and total + o.size <= SAMPLE:
+            files.append(read_keep_atime(path)[0])
+            total += len(files[-1])
+    if not total:
+        raise ValueError("Нет файлов для сравнения. Сначала проведите инвентаризацию.")
+    rows = []
+    for name, split in (("Целые файлы", lambda data: [data]), ("Блоки по 4 КБ", fixed_blocks),
+                        ("Блоки переменной длины", content_blocks)):
+        start, unique = time.perf_counter(), {}       # unique: хеш блока -> его длина
+        for data in files:
+            for block in split(data):
+                unique[hashlib.sha256(block).digest()] = len(block)
+        volume = sum(unique.values())
+        rows.append(dict(name=name, blocks=len(unique), volume=volume, saving=1 - volume / total,
+                         ms=round(1000 * (time.perf_counter() - start), 1)))
+    nosql.table("methods").insert({"date": datetime.now().strftime("%d.%m.%Y %H:%M"), "files": len(files),
+                                   "total": total, "rows": rows})
+    log(user, "Сравнение способов дедупликации", ", ".join(f"{r['name'].lower()} {100 * r['saving']:.1f} %" for r in rows))
+    return rows
 
 
 # ---------------- Жизненный цикл: архив, безопасное удаление, заявки ----------------

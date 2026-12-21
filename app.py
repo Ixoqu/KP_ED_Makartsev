@@ -376,7 +376,8 @@ def analysis():
     dark = [o for o in r["active"] if r["flags"][o.id]["dark"]]
     return render_template("analysis.html", r=r, candidates=candidates, bad=bad, dark=dark, open_requests=open_requests,
                            freed=sum(o.size for o, _, _ in candidates),
-                           packed=logic.packed_size(o for o, _, action in candidates if action == "архив"))
+                           packed=logic.packed_size(o for o, _, action in candidates if action == "архив"),
+                           methods=(nosql.table("methods").all() or [None])[-1])
 
 
 @app.post("/duplicates/confirm")
@@ -395,6 +396,14 @@ def confirm_duplicates():
     log(current_user, "Подтверждение дубликатов", f"эталон {group[0].path}, копий к удалению: {created}")
     flash(f"Дубликаты подтверждены. Заявок на удаление передано администратору: {created}.", "ok")
     return redirect(url_for("analysis"))
+
+
+@app.post("/methods")
+def compare_methods():
+    need("scan")
+    best = max(logic.compare_methods(current_user), key=lambda row: row["saving"])
+    flash(f"Сравнение выполнено. Наибольшая экономия: {best['name'].lower()}, {pct(best['saving'])}.", "ok")
+    return redirect(url_for("analysis") + "#methods")
 
 
 @app.post("/quality")

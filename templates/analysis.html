@@ -54,6 +54,25 @@
   </table>
 </div>
 
+<div class="card" id="methods">
+  <h2>Сравнение способов дедупликации
+    {% if can('scan') %}<form class="inline" method="post" action="{{ url_for('compare_methods') }}" style="float:right">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Сравнить</button></form>{% endif %}</h2>
+  {% if methods %}
+  <table>
+    <tr><th>Способ</th><th class="n">Уникальных блоков</th><th class="n">Останется</th><th class="n">Экономия</th><th class="n">Время, мс</th></tr>
+    {% for row in methods.rows %}
+    <tr><td>{{ row.name }}</td><td class="n">{{ row.blocks }}</td><td class="n">{{ row.volume|size }}</td>
+        <td class="n">{{ row.saving|pct }}</td><td class="n">{{ row.ms|num }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">{{ methods.date }}, файлов: {{ methods.files }}, объём: {{ methods.total|size }}.</p>
+  {% else %}<p class="muted">Сравнение ещё не проводилось.</p>{% endif %}
+  <p class="muted">Блоки находят совпадения внутри разных файлов, например в двух редакциях одного чертежа. Но такие данные
+    пришлось бы хранить в специальном хранилище, которое собирает файлы из блоков. Система удаляет только целые копии,
+    поэтому оставшиеся файлы по-прежнему открываются в своих программах.</p>
+</div>
+
 <div class="card">
   <h2>Версии одного документа</h2>
   <p class="muted">У .txt и .docx сравнивается текст: версиями считаются файлы одного проекта со сходством не меньше 60 %.
