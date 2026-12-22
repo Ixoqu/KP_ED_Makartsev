@@ -360,7 +360,7 @@ def object_unarchive(oid):
 def scan():
     need("scan")
     path = request.form.get("source", "").strip()
-    if path:
+    if path and path != str(logic.source_dir()):       # путь к демо-хранилищу не записывается: папку проекта можно переносить
         db.session.merge(Setting(key="source", value=path))
     flash(logic.scan(current_user), "ok")
     return redirect(url_for("objects"))
